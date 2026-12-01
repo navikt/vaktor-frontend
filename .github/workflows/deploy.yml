@@ -1,6 +1,11 @@
 name: Build, push, and deploy
 
-on: [push]
+on:
+  push:
+  workflow_dispatch:
+  schedule:
+    # Ukentlig rebuild mandag 05:00 UTC for å få med oppdaterte Chainguard base-images
+    - cron: '0 5 * * 1'
 
 env:
   docker_image: ghcr.io/navikt/${{ github.repository }}:${{ github.sha }}
