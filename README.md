@@ -14,7 +14,7 @@ Frontend for Vaktor - NAVs applikasjon for håndtering av beredskapsvakter.
 
 ### Forutsetninger
 
-- Node.js 20+
+- Node.js 26+
 - Tilgang til NAVs GitHub npm registry (for @navikt-pakker)
 
 ### Installasjon
