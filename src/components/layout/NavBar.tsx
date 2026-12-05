@@ -9,6 +9,7 @@ import { useTheme } from '../../context/ThemeContext'
 import { User } from '../../types/types'
 import * as Routes from '../../types/routes'
 import { hasAnyRole } from '../../utils/roles'
+import ChristmasLights, { isChristmasSeason } from './ChristmasLights'
 
 type NavRoute = {
     route: (typeof Routes)[keyof typeof Routes]
@@ -55,7 +56,8 @@ const Navbar: React.FC = () => {
 
     return (
         <>
-            <nav>
+            <nav className={isChristmasSeason(today) ? 'festive' : undefined}>
+                {isChristmasSeason(today) && <ChristmasLights />}
                 <div className="logo">
                     <HStack gap="space-8" align="center">
                         <Image
