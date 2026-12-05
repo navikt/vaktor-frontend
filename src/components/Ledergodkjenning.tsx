@@ -18,6 +18,7 @@ import { findVaktForBytte, formatTimestamp, getBytterForVakt, isBytte } from '..
 
 type ActionFilter = 'krever_handling' | 'ikke_utbetalt' | 'alle'
 const HISTORICAL_OPEN_APPROVE_LEVELS = new Set([0, 1, 2, 3, 4])
+const HISTORICAL_NEEDS_APPROVAL_LEVELS = new Set([0, 1, 3])
 const LEADER_SCHEDULE_LOOKBACK_MONTHS = 24
 
 const AdminLeder = ({}) => {
@@ -975,7 +976,8 @@ const AdminLeder = ({}) => {
         const periodMonthKey = moment(value.start_timestamp * 1000).format('YYYY-MM')
         const isExternal = value.user.ekstern == false
         const isDateMatching = periodMonthKey === selectedMonthKey
-        const isHistoricalOpenPeriod = isHistoricalMonth(periodMonthKey) && HISTORICAL_OPEN_APPROVE_LEVELS.has(value.approve_level)
+        const historicalLevels = actionFilter === 'krever_handling' ? HISTORICAL_NEEDS_APPROVAL_LEVELS : HISTORICAL_OPEN_APPROVE_LEVELS
+        const isHistoricalOpenPeriod = isHistoricalMonth(periodMonthKey) && historicalLevels.has(value.approve_level)
 
         // Apply other filtering conditions.
         const isNameMatching = value.user.name.toLowerCase().includes(searchFilter)
@@ -990,7 +992,7 @@ const AdminLeder = ({}) => {
 
         const isInSelectedMonthWithActionFilter = isDateMatching && isActionMatching
 
-        // Historical open periods must always remain visible for leaders.
+        // Historical periods: "Trenger godkjenning" shows only those still awaiting approval; other filters show all not yet paid out.
         return (isInSelectedMonthWithActionFilter || isHistoricalOpenPeriod) && isNameMatching && isGroupMatch && isExternal
     })
 
