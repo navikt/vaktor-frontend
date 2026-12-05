@@ -15,11 +15,11 @@ import {
     Switch,
     Tag,
     ToggleGroup,
-    Tooltip,
 } from '@navikt/ds-react'
 import { CalendarIcon, ChevronLeftIcon, ChevronRightIcon, InformationSquareIcon } from '@navikt/aksel-icons'
 import GroupDetailsModal from './GroupDetailsModal'
 import ItemDetailsModal from './ItemDetailsModal'
+import TimelineHoverCard, { formatShiftTime, shiftKind } from './utils/TimelineHoverCard'
 import Overview from './OverviewNoTimeline'
 import { Schedules, Vaktlag } from '../types/types'
 import { useAuth } from '../context/AuthContext'
@@ -248,7 +248,19 @@ function VaktorTimeline() {
     const [onlyMine, setOnlyMine] = useState(false)
 
     const [selectedGroup, setSelectedGroup] = useState<Vaktlag | null>(null)
-    const [selectedBar, setSelectedBar] = useState<Bar | null>(null)
+    const [selectedBar, setSelectedBar] = useState<{ bar: Bar; color: string } | null>(null)
+    const [hovered, setHovered] = useState<{ bar: Bar; color: string; rect: DOMRect } | null>(null)
+
+    useEffect(() => {
+        if (!hovered) return
+        const clear = () => setHovered(null)
+        window.addEventListener('scroll', clear, true)
+        window.addEventListener('resize', clear)
+        return () => {
+            window.removeEventListener('scroll', clear, true)
+            window.removeEventListener('resize', clear)
+        }
+    }, [hovered])
 
     useEffect(() => {
         const timer = setInterval(() => setNow(Date.now()), 60_000)
@@ -383,51 +395,70 @@ function VaktorTimeline() {
         const isMine = bar.schedule.user_id?.toUpperCase() === myUserId
         const dimmed = !!query && !row.group.name.toLowerCase().includes(query) && !name.toLowerCase().includes(query)
         const color = row.personColors.get(bar.schedule.user_id) ?? row.color
-        const tooltip = `${name} · ${formatTimestamp(bar.start)} – ${formatTimestamp(bar.end)}`
         const radius = 'var(--ax-radius-8)'
+        const isHovered = hovered?.bar.key === bar.key
+        const samePerson = !!hovered && !isHovered && hovered.bar.schedule.user_id === bar.schedule.user_id
+        const showHover = (target: HTMLElement) => setHovered({ bar, color, rect: target.getBoundingClientRect() })
+        const hideHover = () => setHovered((h) => (h?.bar.key === bar.key ? null : h))
 
         return (
-            <Tooltip key={bar.key} content={tooltip}>
-                <button
-                    type="button"
-                    onClick={() => setSelectedBar(bar)}
-                    style={{
-                        position: 'absolute',
-                        left: `${pctSec(start)}%`,
-                        width: `${pctSec(end) - pctSec(start)}%`,
-                        top: offset + bar.lane * LANE_HEIGHT,
-                        height: LANE_HEIGHT - 6,
-                        minWidth: 6,
-                        boxSizing: 'border-box',
-                        display: 'flex',
-                        alignItems: 'center',
-                        gap: 'var(--ax-space-4)',
-                        padding: '0 var(--ax-space-8)',
-                        overflow: 'hidden',
-                        whiteSpace: 'nowrap',
-                        cursor: 'pointer',
-                        font: 'inherit',
-                        fontSize: 'var(--ax-font-size-small)',
-                        textAlign: 'left',
-                        background: color,
-                        color: setTextColor(color, isDarkMode),
-                        borderWidth: 1,
-                        borderColor: setBorderColor(color, isDarkMode),
-                        borderStyle: `solid ${cutRight ? 'dashed' : 'solid'} solid ${cutLeft ? 'dashed' : 'solid'}`,
-                        borderRadius: `${cutLeft ? 0 : radius} ${cutRight ? 0 : radius} ${cutRight ? 0 : radius} ${cutLeft ? 0 : radius}`,
-                        boxShadow: isMine ? 'inset 0 0 0 2px var(--ax-border-accent)' : undefined,
-                        opacity: dimmed ? 0.35 : 1,
-                        zIndex: 1,
-                    }}
-                >
-                    {cutLeft && <ChevronLeftIcon aria-hidden style={{ flexShrink: 0 }} />}
-                    <span style={{ fontWeight: isMine ? 600 : 400, overflow: 'hidden', textOverflow: 'ellipsis' }}>
-                        {name}
-                        {isMine ? ' (deg)' : ''}
-                    </span>
-                    {cutRight && <ChevronRightIcon aria-hidden style={{ flexShrink: 0, marginLeft: 'auto' }} />}
-                </button>
-            </Tooltip>
+            <button
+                key={bar.key}
+                type="button"
+                className="timeline-bar"
+                aria-label={`${name}${isMine ? ' (deg)' : ''}, ${formatShiftTime(bar.start)} til ${formatShiftTime(bar.end)}. Vis detaljer`}
+                onClick={() => {
+                    setHovered(null)
+                    setSelectedBar({ bar, color })
+                }}
+                onMouseEnter={(e) => showHover(e.currentTarget)}
+                onMouseLeave={hideHover}
+                onFocus={(e) => showHover(e.currentTarget)}
+                onBlur={hideHover}
+                style={{
+                    position: 'absolute',
+                    left: `${pctSec(start)}%`,
+                    width: `${pctSec(end) - pctSec(start)}%`,
+                    top: offset + bar.lane * LANE_HEIGHT,
+                    height: LANE_HEIGHT - 6,
+                    minWidth: 6,
+                    boxSizing: 'border-box',
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: 'var(--ax-space-4)',
+                    padding: '0 var(--ax-space-8)',
+                    overflow: 'hidden',
+                    whiteSpace: 'nowrap',
+                    cursor: 'pointer',
+                    font: 'inherit',
+                    fontSize: 'var(--ax-font-size-small)',
+                    textAlign: 'left',
+                    background: color,
+                    color: setTextColor(color, isDarkMode),
+                    borderWidth: 1,
+                    borderColor: setBorderColor(color, isDarkMode),
+                    borderStyle: `solid ${cutRight ? 'dashed' : 'solid'} solid ${cutLeft ? 'dashed' : 'solid'}`,
+                    borderRadius: `${cutLeft ? 0 : radius} ${cutRight ? 0 : radius} ${cutRight ? 0 : radius} ${cutLeft ? 0 : radius}`,
+                    boxShadow:
+                        [
+                            isMine ? 'inset 0 0 0 2px var(--ax-border-accent)' : '',
+                            samePerson ? '0 0 0 2px var(--ax-border-strong)' : '',
+                            isHovered ? '0 6px 16px rgba(0, 0, 0, 0.25)' : '',
+                        ]
+                            .filter(Boolean)
+                            .join(', ') || undefined,
+                    transform: isHovered ? 'translateY(-1px)' : undefined,
+                    opacity: dimmed && !isHovered ? 0.35 : 1,
+                    zIndex: isHovered ? 3 : samePerson ? 2 : 1,
+                }}
+            >
+                {cutLeft && <ChevronLeftIcon aria-hidden style={{ flexShrink: 0 }} />}
+                <span style={{ fontWeight: isMine ? 600 : 400, overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                    {name}
+                    {isMine ? ' (deg)' : ''}
+                </span>
+                {cutRight && <ChevronRightIcon aria-hidden style={{ flexShrink: 0, marginLeft: 'auto' }} />}
+            </button>
         )
     }
 
@@ -729,6 +760,25 @@ function VaktorTimeline() {
                                             </HStack>
                                         </div>
                                         <div style={{ position: 'relative', flex: 1, height: areaHeight, alignSelf: 'center' }}>
+                                            {hovered &&
+                                                row.bars.some((b) => b.key === hovered.bar.key) &&
+                                                [hovered.bar.start, hovered.bar.end]
+                                                    .filter((t) => t * 1000 > range.start && t * 1000 < range.end)
+                                                    .map((t) => (
+                                                        <div
+                                                            key={t}
+                                                            aria-hidden
+                                                            style={{
+                                                                position: 'absolute',
+                                                                top: 0,
+                                                                bottom: 0,
+                                                                left: `${pctSec(t)}%`,
+                                                                borderLeft: '1px dashed var(--ax-border-strong)',
+                                                                pointerEvents: 'none',
+                                                                zIndex: 0,
+                                                            }}
+                                                        />
+                                                    ))}
                                             {row.bars.map((bar) => renderBar(bar, row, offset))}
                                         </div>
                                     </div>
@@ -743,24 +793,35 @@ function VaktorTimeline() {
 
             {selectedGroup && (
                 <GroupDetailsModal
-                    handleClose={() => setSelectedGroup(null)}
+                    onClose={() => setSelectedGroup(null)}
                     groupName={selectedGroup.name}
                     groupType={selectedGroup.type}
                     groupTelephone={selectedGroup.phone}
+                    color={rows.find((r) => r.group.id === selectedGroup.id)?.color}
                 />
             )}
             {selectedBar && (
                 <ItemDetailsModal
-                    handleClose={() => setSelectedBar(null)}
-                    userName={displayName(selectedBar.schedule)}
-                    groupName={selectedBar.schedule.group.name}
-                    description={selectedBar.schedule.user.description}
-                    telephone={selectedBar.schedule.group.phone}
-                    startTime={formatTimestamp(selectedBar.start)}
-                    endTime={formatTimestamp(selectedBar.end)}
-                    canEdit={user.id.toUpperCase() === selectedBar.schedule.user.id}
-                    user={selectedBar.schedule.user}
-                    schedule_id={selectedBar.schedule.id}
+                    onClose={() => setSelectedBar(null)}
+                    schedule={selectedBar.bar.schedule}
+                    name={displayName(selectedBar.bar.schedule)}
+                    kind={shiftKind(selectedBar.bar.schedule, selectedBar.bar.kind)}
+                    start={selectedBar.bar.start}
+                    end={selectedBar.bar.end}
+                    color={selectedBar.color}
+                    canEdit={user.id.toUpperCase() === selectedBar.bar.schedule.user.id}
+                />
+            )}
+            {hovered && (
+                <TimelineHoverCard
+                    name={displayName(hovered.bar.schedule)}
+                    isMine={hovered.bar.schedule.user_id?.toUpperCase() === myUserId}
+                    groupName={hovered.bar.schedule.group.name}
+                    kind={shiftKind(hovered.bar.schedule, hovered.bar.kind)}
+                    start={hovered.bar.start}
+                    end={hovered.bar.end}
+                    color={hovered.color}
+                    anchor={hovered.rect}
                 />
             )}
         </div>
