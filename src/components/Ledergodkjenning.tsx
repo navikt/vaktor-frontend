@@ -1,4 +1,4 @@
-import { Button, Table, Loader, MonthPicker, useMonthpicker, Search, Select, HelpText, Timeline, TimelinePeriodProps } from '@navikt/ds-react'
+import { Button, Table, Loader, MonthPicker, useMonthpicker, Search, Select, HelpText } from '@navikt/ds-react'
 import moment from 'moment'
 import { useEffect, useState, Dispatch, SetStateAction } from 'react'
 import { useAuth } from '../context/AuthContext'
@@ -9,9 +9,12 @@ import MapCost from './utils/mapCost'
 import MapAudit from './utils/mapAudit'
 import ErrorModal from './utils/ErrorModal'
 import MapApproveStatus from './utils/MapApproveStatus'
+import ScheduleTimeline from './utils/ScheduleTimeline'
+import RemainingVaktTime from './utils/RemainingVaktTime'
 import { useTheme } from '../context/ThemeContext'
-import { Buildings3Icon, FirstAidKitIcon, RecycleIcon, WaitingRoomIcon } from '@navikt/aksel-icons'
+import { FirstAidKitIcon, RecycleIcon } from '@navikt/aksel-icons'
 import { hasAnyRole, hasRoleInGroup } from '../utils/roles'
+import { findVaktForBytte, formatTimestamp, getBytterForVakt, isBytte } from '../utils/bytter'
 
 type ActionFilter = 'krever_handling' | 'ikke_utbetalt' | 'alle'
 const HISTORICAL_OPEN_APPROVE_LEVELS = new Set([0, 1, 2, 3, 4])
@@ -41,134 +44,6 @@ const AdminLeder = ({}) => {
         defaultSelected:
             today.getDate() <= 10 ? new Date(today.getFullYear(), today.getMonth() - 1, 1) : new Date(today.getFullYear(), today.getMonth(), 1),
     })
-
-    const TimeLine = ({ schedules }: { schedules: Schedules[] }) => {
-        const vakter: TimelinePeriodProps[] = schedules
-            .filter((s) => s.type === 'ordinær vakt') // Vakter av type 'ordinær vakt'
-            .map((schedule) => ({
-                start: new Date(Number(schedule.start_timestamp) * 1000),
-                end: new Date(Number(schedule.end_timestamp) * 1000),
-                status: 'success',
-                icon: <WaitingRoomIcon aria-hidden />,
-                statusLabel: 'Vakt',
-                children: (
-                    <div>
-                        <b> {schedule.user.name}</b>
-                        <br />
-                        Start:{' '}
-                        {new Date(schedule.start_timestamp * 1000).toLocaleString('no-NB', {
-                            day: '2-digit',
-                            month: '2-digit',
-                            year: 'numeric',
-                            hour: '2-digit',
-                            minute: '2-digit',
-                        })}
-                        <br />
-                        Slutt:{' '}
-                        {new Date(schedule.end_timestamp * 1000).toLocaleString('no-NB', {
-                            day: '2-digit',
-                            month: '2-digit',
-                            year: 'numeric',
-                            hour: '2-digit',
-                            minute: '2-digit',
-                        })}
-                    </div>
-                ),
-            }))
-
-        const vaktbistand: TimelinePeriodProps[] = schedules
-            .filter((s) => s.type === 'bistand') // Vakter av type 'bistand'
-            .map((change) => ({
-                start: new Date(change.start_timestamp * 1000),
-                end: new Date(change.end_timestamp * 1000),
-                status: 'info',
-                icon: <FirstAidKitIcon aria-hidden />,
-                statusLabel: 'Bistand',
-                children: (
-                    <div>
-                        <b>{change.user.name}</b> <br />
-                        Start:{' '}
-                        {new Date(change.start_timestamp * 1000).toLocaleString('no-NB', {
-                            day: '2-digit',
-                            month: '2-digit',
-                            year: 'numeric',
-                            hour: '2-digit',
-                            minute: '2-digit',
-                        })}
-                        <br />
-                        Slutt:{' '}
-                        {new Date(change.end_timestamp * 1000).toLocaleString('no-NB', {
-                            day: '2-digit',
-                            month: '2-digit',
-                            year: 'numeric',
-                            hour: '2-digit',
-                            minute: '2-digit',
-                        })}
-                    </div>
-                ),
-            }))
-
-        const vaktbytter: TimelinePeriodProps[] = schedules
-            .filter((s) => s.type === 'bytte') // Vakter av type 'bytte'
-            .map((change) => ({
-                start: new Date(Number(change.start_timestamp) * 1000),
-                end: new Date(Number(change.end_timestamp) * 1000),
-                status: 'warning',
-                icon: <RecycleIcon aria-hidden />,
-                statusLabel: 'Bytte',
-                children: (
-                    <div>
-                        <b>{change.user.name}</b>
-                        <br />
-                        Start:{' '}
-                        {new Date(change.start_timestamp * 1000).toLocaleString('no-NB', {
-                            day: '2-digit',
-                            month: '2-digit',
-                            year: 'numeric',
-                            hour: '2-digit',
-                            minute: '2-digit',
-                        })}
-                        <br />
-                        Slutt:{' '}
-                        {new Date(change.end_timestamp * 1000).toLocaleString('no-NB', {
-                            day: '2-digit',
-                            month: '2-digit',
-                            year: 'numeric',
-                            hour: '2-digit',
-                            minute: '2-digit',
-                        })}
-                    </div>
-                ),
-            }))
-
-        return (
-            <div className="min-w-[800px]">
-                <Timeline>
-                    <Timeline.Row label="Vakter" icon={<Buildings3Icon aria-hidden />}>
-                        {vakter.map((p, i) => (
-                            <Timeline.Period key={i} start={p.start} end={p.end} status={p.status} icon={p.icon} statusLabel={p.statusLabel}>
-                                {p.children ?? null}
-                            </Timeline.Period>
-                        ))}
-                    </Timeline.Row>
-                    <Timeline.Row label="Bistand" icon={<FirstAidKitIcon aria-hidden />}>
-                        {vaktbistand.map((p, i) => (
-                            <Timeline.Period key={i} start={p.start} end={p.end} status={p.status} icon={p.icon} statusLabel={p.statusLabel}>
-                                {p.children ?? null}
-                            </Timeline.Period>
-                        ))}
-                    </Timeline.Row>
-                    <Timeline.Row label="Bytter" icon={<RecycleIcon aria-hidden />}>
-                        {vaktbytter.map((p, i) => (
-                            <Timeline.Period key={i} start={p.start} end={p.end} status={p.status} icon={p.icon} statusLabel={p.statusLabel}>
-                                {p.children ?? null}
-                            </Timeline.Period>
-                        ))}
-                    </Timeline.Row>
-                </Timeline>
-            </div>
-        )
-    }
 
     const DoubleOverlapTimeline = ({ schedules }: { schedules: Schedules[] }) => {
         type Entry = { id: string; start_timestamp: number; end_timestamp: number; hasCost: boolean }
@@ -532,7 +407,47 @@ const AdminLeder = ({}) => {
         return level === 'primary' ? '#e0e0e0' : level === 'secondary' ? '#b0b0b0' : '#888'
     }
 
+    const renderBytteInfo = (schedule: Schedules) => {
+        const lines: string[] = []
+        if (schedule.type === 'ordinær vakt') {
+            getBytterForVakt(schedule, itemData).forEach((b) =>
+                lines.push(`Til ${b.user.name}: ${formatTimestamp(b.start_timestamp)} – ${formatTimestamp(b.end_timestamp)}`)
+            )
+        } else if (isBytte(schedule)) {
+            const fra = findVaktForBytte(schedule, itemData)
+            if (fra) lines.push(`Fra ${fra.user.name}: ${formatTimestamp(fra.start_timestamp)} – ${formatTimestamp(fra.end_timestamp)}`)
+        }
+        if (lines.length === 0) return null
+
+        return (
+            <div style={{ marginBottom: '8px' }}>
+                <div
+                    style={{
+                        fontSize: '0.75em',
+                        fontWeight: 700,
+                        textTransform: 'uppercase',
+                        letterSpacing: '0.04em',
+                        color: isDarkMode ? '#f0c674' : '#7a4300',
+                        marginBottom: '4px',
+                        display: 'flex',
+                        alignItems: 'center',
+                        gap: '4px',
+                    }}
+                >
+                    <RecycleIcon aria-hidden />
+                    Bytte
+                </div>
+                {lines.map((line) => (
+                    <div key={line} style={{ fontSize: '0.8em', color: getTextColor('secondary') }}>
+                        {line}
+                    </div>
+                ))}
+            </div>
+        )
+    }
+
     const renderAffectedPeriodsCell = (baseSchedule: Schedules) => {
+        const bytteInfo = renderBytteInfo(baseSchedule)
         const changeOverlaps = (baseSchedule.vakter ?? []).filter((change) => {
             const overlapsBase = change.start_timestamp < baseSchedule.end_timestamp && change.end_timestamp > baseSchedule.start_timestamp
             const samePersonDifferentGroup = change.user_id === baseSchedule.user_id && change.group_id !== baseSchedule.group_id
@@ -563,7 +478,7 @@ const AdminLeder = ({}) => {
         if (overlaps.length === 0) {
             return (
                 <Table.DataCell style={{ minWidth: '180px', padding: '12px' }}>
-                    <span style={{ fontSize: '0.85em', color: getTextColor('subtle') }}>Ingen endringer</span>
+                    {bytteInfo ?? <span style={{ fontSize: '0.85em', color: getTextColor('subtle') }}>Ingen endringer</span>}
                 </Table.DataCell>
             )
         }
@@ -663,7 +578,7 @@ const AdminLeder = ({}) => {
         if (!baseSeg) {
             return (
                 <Table.DataCell style={{ minWidth: '180px', padding: '12px' }}>
-                    <span style={{ fontSize: '0.85em', color: getTextColor('subtle') }}>Ingen endringer</span>
+                    {bytteInfo ?? <span style={{ fontSize: '0.85em', color: getTextColor('subtle') }}>Ingen endringer</span>}
                 </Table.DataCell>
             )
         }
@@ -683,6 +598,7 @@ const AdminLeder = ({}) => {
 
         return (
             <Table.DataCell style={{ minWidth: '280px', padding: '12px' }}>
+                {bytteInfo}
                 <div
                     style={{
                         fontSize: '0.75em',
@@ -810,8 +726,8 @@ const AdminLeder = ({}) => {
                                         Historiske perioder
                                     </span>
                                     <HelpText title="Hva er historiske perioder?" placement="left">
-                                        Dette er perioder fra tidligere måneder som mangler godkjenning eller ennå ikke er overført til lønn.
-                                        Se statusen for hver periode.
+                                        Dette er perioder fra tidligere måneder som mangler godkjenning eller ennå ikke er overført til lønn. Se
+                                        statusen for hver periode.
                                     </HelpText>
                                 </div>
                             )}
@@ -841,170 +757,171 @@ const AdminLeder = ({}) => {
                     <Table.Row key={`header-${monthKey}-${koststed}`}>
                         <Table.DataCell colSpan={columnCount}>
                             <b>{koststed}</b>
-                            <TimeLine schedules={schedules} />
+                            <ScheduleTimeline schedules={schedules} />
                         </Table.DataCell>
                     </Table.Row>
                 )
 
                 schedules.forEach((vakter) => {
                     const isHistoricalRow = isHistoricalMonth(moment(vakter.start_timestamp * 1000).format('YYYY-MM'))
-                rowCount++
-                const vaktType = vakter.type === 'bakvakt' ? 'bistand' : vakter.type
-                const backgroundColor = getBistandBytteColor(vaktType)
-                const icon =
-                    vaktType === 'bistand' ? (
-                        <FirstAidKitIcon aria-hidden style={{ marginRight: '8px' }} />
-                    ) : vaktType === 'bytte' ? (
-                        <RecycleIcon aria-hidden style={{ marginRight: '8px' }} />
-                    ) : null
+                    rowCount++
+                    const vaktType = vakter.type === 'bakvakt' ? 'bistand' : vakter.type
+                    const backgroundColor = getBistandBytteColor(vaktType)
+                    const icon =
+                        vaktType === 'bistand' ? (
+                            <FirstAidKitIcon aria-hidden style={{ marginRight: '8px' }} />
+                        ) : vaktType === 'bytte' ? (
+                            <RecycleIcon aria-hidden style={{ marginRight: '8px' }} />
+                        ) : null
 
-                allRows.push(
-                    <Table.Row key={`row-${vakter.id}`}>
-                        <Table.DataCell>{rowCount}</Table.DataCell>
-                        <Table.DataCell scope="row" style={{ padding: '12px', backgroundColor }}>
-                            <div style={{ lineHeight: '1.5' }}>
-                                <div style={{ fontSize: '1em', fontWeight: 'bold', marginBottom: '4px', display: 'flex', alignItems: 'center' }}>
-                                    {icon}
-                                    {vakter.user.name}
-                                </div>
-                                <div style={{ fontSize: '0.85em', color: getTextColor('secondary') }}>{vakter.user.id.toUpperCase()}</div>
-                                <div style={{ fontSize: '0.85em', color: getTextColor('secondary') }}>{vakter.group.name}</div>
-                                <div style={{ fontSize: '0.85em', color: getTextColor('subtle'), marginTop: '4px', fontStyle: 'italic' }}>
-                                    {vaktType}
-                                </div>
-                                {isHistoricalRow && (
-                                    <div style={{ marginTop: '6px' }}>
-                                        <span
-                                            style={{
-                                                fontSize: '0.75em',
-                                                fontWeight: 700,
-                                                color: isDarkMode ? '#f0c674' : '#7a4300',
-                                                backgroundColor: isDarkMode ? '#4a3a1a' : '#fff4cc',
-                                                borderRadius: '999px',
-                                                padding: '2px 8px',
-                                            }}
-                                        >
-                                            Historisk
-                                        </span>
+                    allRows.push(
+                        <Table.Row key={`row-${vakter.id}`}>
+                            <Table.DataCell>{rowCount}</Table.DataCell>
+                            <Table.DataCell scope="row" style={{ padding: '12px', backgroundColor }}>
+                                <div style={{ lineHeight: '1.5' }}>
+                                    <div style={{ fontSize: '1em', fontWeight: 'bold', marginBottom: '4px', display: 'flex', alignItems: 'center' }}>
+                                        {icon}
+                                        {vakter.user.name}
                                     </div>
-                                )}
-                            </div>
-                        </Table.DataCell>
-                        <Table.DataCell style={{ minWidth: '200px', padding: '12px', backgroundColor: getStatusColor(vakter.approve_level) }}>
-                            <div style={{ lineHeight: '1.6' }}>
-                                <div style={{ marginBottom: '8px' }}>
-                                    <MapApproveStatus status={vakter.approve_level} error={vakter.error_messages} />
-                                </div>
-                                <div style={{ fontSize: '0.85em', color: '#666', marginBottom: '4px' }}>
-                                    <b>ID:</b> {vakter.id}
-                                </div>
-                                <div style={{ fontSize: '0.85em', marginBottom: '4px' }}>
-                                    <b>Uke:</b> {moment(vakter.start_timestamp * 1000).week()}
-                                    {moment(vakter.start_timestamp * 1000).week() < moment(vakter.end_timestamp * 1000).week()
-                                        ? ' - ' + moment(vakter.end_timestamp * 1000).week()
-                                        : ''}
-                                </div>
-                                <div style={{ fontSize: '0.85em' }}>
-                                    <b>Start:</b>{' '}
-                                    {new Date(vakter.start_timestamp * 1000).toLocaleString('no-NB', {
-                                        day: '2-digit',
-                                        month: '2-digit',
-                                        year: 'numeric',
-                                        hour: '2-digit',
-                                        minute: '2-digit',
-                                    })}
-                                </div>
-                                <div style={{ fontSize: '0.85em', marginTop: '4px' }}>
-                                    <b>Slutt:</b>{' '}
-                                    {new Date(vakter.end_timestamp * 1000).toLocaleString('no-NB', {
-                                        day: '2-digit',
-                                        month: '2-digit',
-                                        year: 'numeric',
-                                        hour: '2-digit',
-                                        minute: '2-digit',
-                                    })}
-                                </div>
-                            </div>
-                        </Table.DataCell>
-                        {renderAffectedPeriodsCell(vakter)}
-                        <Table.DataCell style={{ minWidth: '110px', padding: '8px' }}>
-                            <div>
-                                {vakter.user_id.toLowerCase() === user.id.toLowerCase() ? (
-                                    <></>
-                                ) : (
-                                    <>
-                                        <ApproveButton
-                                            vakt={vakter}
-                                            user={user}
-                                            setResponse={setResponse as Dispatch<SetStateAction<ResponseType>>}
-                                            confirmSchedule={confirm_schedule}
-                                            setLoading={setLoading}
-                                            loading={loading}
-                                            onError={setErrorMessage}
-                                        />
-
-                                        <Button
-                                            disabled={
-                                                loading ||
-                                                vakter.user_id.toLowerCase() === user.id.toLowerCase() ||
-                                                vakter.approve_level === 0 ||
-                                                vakter.approve_level === 2 ||
-                                                vakter.approve_level >= 3
-                                            }
-                                            style={{
-                                                backgroundColor: isDarkMode ? '#6b2c2c' : '#f96c6c',
-                                                color: '#ffffff',
-                                                height: '36px',
-                                                marginBottom: '5px',
-                                                width: '150px',
-                                            }}
-                                            onClick={() => disprove_schedule(vakter.id, setResponse)}
-                                        >
-                                            {loading ? <Loader /> : 'Avgodkjenn'}
-                                        </Button>
-                                    </>
-                                )}
-                            </div>
-                        </Table.DataCell>
-
-                        {hasAnyRole(user, ['leveranseleder', 'personalleder', 'okonomi', 'admin', 'bdm']) && (
-                            <Table.DataCell style={{ padding: '8px', minWidth: '280px' }}>
-                                {vakter.cost.length !== 0 ? (
-                                    <div
-                                        style={{
-                                            padding: '8px',
-                                            backgroundColor: isDarkMode ? '#2a2a2a' : '#f8f9fa',
-                                            borderRadius: '4px',
-                                            border: isDarkMode ? '1px solid #444' : '1px solid #e0e0e0',
-                                        }}
-                                    >
-                                        <MapCost vakt={vakter} avstemming={undefined} />
+                                    <div style={{ fontSize: '0.85em', color: getTextColor('secondary') }}>{vakter.user.id.toUpperCase()}</div>
+                                    <div style={{ fontSize: '0.85em', color: getTextColor('secondary') }}>{vakter.group.name}</div>
+                                    <div style={{ fontSize: '0.85em', color: getTextColor('subtle'), marginTop: '4px', fontStyle: 'italic' }}>
+                                        {vaktType}
                                     </div>
-                                ) : (
-                                    <span style={{ fontSize: '0.85em', color: getTextColor('subtle') }}>Ingen kostnad</span>
-                                )}
+                                    {isHistoricalRow && (
+                                        <div style={{ marginTop: '6px' }}>
+                                            <span
+                                                style={{
+                                                    fontSize: '0.75em',
+                                                    fontWeight: 700,
+                                                    color: isDarkMode ? '#f0c674' : '#7a4300',
+                                                    backgroundColor: isDarkMode ? '#4a3a1a' : '#fff4cc',
+                                                    borderRadius: '999px',
+                                                    padding: '2px 8px',
+                                                }}
+                                            >
+                                                Historisk
+                                            </span>
+                                        </div>
+                                    )}
+                                </div>
                             </Table.DataCell>
-                        )}
-                        <Table.DataCell style={{ padding: '8px', minWidth: '200px' }}>
-                            <div
-                                style={{
-                                    padding: '8px',
-                                    backgroundColor: isDarkMode ? '#2a2a2a' : '#f8f9fa',
-                                    borderRadius: '4px',
-                                    border: isDarkMode ? '1px solid #444' : '1px solid #e0e0e0',
-                                }}
-                            >
-                                {vakter.audits.length !== 0 ? (
-                                    <MapAudit audits={vakter.audits} />
-                                ) : (
-                                    <span style={{ fontSize: '0.8em', color: getTextColor('subtle') }}>Ingen hendelser</span>
-                                )}
-                            </div>
-                        </Table.DataCell>
-                    </Table.Row>
-                )
+                            <Table.DataCell style={{ minWidth: '200px', padding: '12px', backgroundColor: getStatusColor(vakter.approve_level) }}>
+                                <div style={{ lineHeight: '1.6' }}>
+                                    <div style={{ marginBottom: '8px' }}>
+                                        <MapApproveStatus status={vakter.approve_level} error={vakter.error_messages} />
+                                    </div>
+                                    <div style={{ fontSize: '0.85em', color: '#666', marginBottom: '4px' }}>
+                                        <b>ID:</b> {vakter.id}
+                                    </div>
+                                    <div style={{ fontSize: '0.85em', marginBottom: '4px' }}>
+                                        <b>Uke:</b> {moment(vakter.start_timestamp * 1000).week()}
+                                        {moment(vakter.start_timestamp * 1000).week() < moment(vakter.end_timestamp * 1000).week()
+                                            ? ' - ' + moment(vakter.end_timestamp * 1000).week()
+                                            : ''}
+                                    </div>
+                                    <div style={{ fontSize: '0.85em' }}>
+                                        <b>Start:</b>{' '}
+                                        {new Date(vakter.start_timestamp * 1000).toLocaleString('no-NB', {
+                                            day: '2-digit',
+                                            month: '2-digit',
+                                            year: 'numeric',
+                                            hour: '2-digit',
+                                            minute: '2-digit',
+                                        })}
+                                    </div>
+                                    <div style={{ fontSize: '0.85em', marginTop: '4px' }}>
+                                        <b>Slutt:</b>{' '}
+                                        {new Date(vakter.end_timestamp * 1000).toLocaleString('no-NB', {
+                                            day: '2-digit',
+                                            month: '2-digit',
+                                            year: 'numeric',
+                                            hour: '2-digit',
+                                            minute: '2-digit',
+                                        })}
+                                    </div>
+                                    <RemainingVaktTime schedule={vakter} others={itemData} />
+                                </div>
+                            </Table.DataCell>
+                            {renderAffectedPeriodsCell(vakter)}
+                            <Table.DataCell style={{ minWidth: '110px', padding: '8px' }}>
+                                <div>
+                                    {vakter.user_id.toLowerCase() === user.id.toLowerCase() ? (
+                                        <></>
+                                    ) : (
+                                        <>
+                                            <ApproveButton
+                                                vakt={vakter}
+                                                user={user}
+                                                setResponse={setResponse as Dispatch<SetStateAction<ResponseType>>}
+                                                confirmSchedule={confirm_schedule}
+                                                setLoading={setLoading}
+                                                loading={loading}
+                                                onError={setErrorMessage}
+                                            />
+
+                                            <Button
+                                                disabled={
+                                                    loading ||
+                                                    vakter.user_id.toLowerCase() === user.id.toLowerCase() ||
+                                                    vakter.approve_level === 0 ||
+                                                    vakter.approve_level === 2 ||
+                                                    vakter.approve_level >= 3
+                                                }
+                                                style={{
+                                                    backgroundColor: isDarkMode ? '#6b2c2c' : '#f96c6c',
+                                                    color: '#ffffff',
+                                                    height: '36px',
+                                                    marginBottom: '5px',
+                                                    width: '150px',
+                                                }}
+                                                onClick={() => disprove_schedule(vakter.id, setResponse)}
+                                            >
+                                                {loading ? <Loader /> : 'Avgodkjenn'}
+                                            </Button>
+                                        </>
+                                    )}
+                                </div>
+                            </Table.DataCell>
+
+                            {hasAnyRole(user, ['leveranseleder', 'personalleder', 'okonomi', 'admin', 'bdm']) && (
+                                <Table.DataCell style={{ padding: '8px', minWidth: '280px' }}>
+                                    {vakter.cost.length !== 0 ? (
+                                        <div
+                                            style={{
+                                                padding: '8px',
+                                                backgroundColor: isDarkMode ? '#2a2a2a' : '#f8f9fa',
+                                                borderRadius: '4px',
+                                                border: isDarkMode ? '1px solid #444' : '1px solid #e0e0e0',
+                                            }}
+                                        >
+                                            <MapCost vakt={vakter} avstemming={undefined} />
+                                        </div>
+                                    ) : (
+                                        <span style={{ fontSize: '0.85em', color: getTextColor('subtle') }}>Ingen kostnad</span>
+                                    )}
+                                </Table.DataCell>
+                            )}
+                            <Table.DataCell style={{ padding: '8px', minWidth: '200px' }}>
+                                <div
+                                    style={{
+                                        padding: '8px',
+                                        backgroundColor: isDarkMode ? '#2a2a2a' : '#f8f9fa',
+                                        borderRadius: '4px',
+                                        border: isDarkMode ? '1px solid #444' : '1px solid #e0e0e0',
+                                    }}
+                                >
+                                    {vakter.audits.length !== 0 ? (
+                                        <MapAudit audits={vakter.audits} />
+                                    ) : (
+                                        <span style={{ fontSize: '0.8em', color: getTextColor('subtle') }}>Ingen hendelser</span>
+                                    )}
+                                </div>
+                            </Table.DataCell>
+                        </Table.Row>
+                    )
+                })
             })
-        })
         })
 
         return allRows
