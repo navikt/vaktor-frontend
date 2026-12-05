@@ -17,6 +17,8 @@ export type SummaryItem = {
 
 type Props = {
     title: string
+    subtitle?: ReactNode
+    titleExtra?: ReactNode
     badge?: { label: string; color: ColorRole }
     summary: SummaryItem[]
     actions?: ReactNode
@@ -72,6 +74,8 @@ const Stat = ({ item, inline }: { item: SummaryItem; inline: boolean }) => (
 
 const AvstemmingHeader = ({
     title,
+    subtitle,
+    titleExtra,
     badge,
     summary,
     actions,
@@ -92,16 +96,20 @@ const AvstemmingHeader = ({
         <VStack gap="space-12" style={{ marginBottom: 'var(--ax-space-16)' }}>
             <Box background="raised" borderColor="neutral-subtle" borderWidth="1" borderRadius="12" padding="space-20">
                 <HStack justify="space-between" align="center" gap="space-12" wrap>
-                    <HStack gap="space-12" align="center">
-                        <Heading level="1" size="large">
-                            {title}
-                        </Heading>
-                        {badge && (
-                            <Tag size="small" variant="moderate" data-color={badge.color}>
-                                {badge.label}
-                            </Tag>
-                        )}
-                    </HStack>
+                    <VStack gap="space-4">
+                        <HStack gap="space-12" align="center" wrap>
+                            <Heading level="1" size="large">
+                                {title}
+                            </Heading>
+                            {badge && (
+                                <Tag size="small" variant="moderate" data-color={badge.color}>
+                                    {badge.label}
+                                </Tag>
+                            )}
+                            {titleExtra}
+                        </HStack>
+                        {subtitle && <BodyShort style={{ color: 'var(--ax-text-neutral-subtle)' }}>{subtitle}</BodyShort>}
+                    </VStack>
                     {actions && (
                         <HStack gap="space-8" align="center" wrap>
                             {actions}

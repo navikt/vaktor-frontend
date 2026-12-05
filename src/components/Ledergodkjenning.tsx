@@ -35,7 +35,9 @@ import ErrorModal from './utils/ErrorModal'
 import ScheduleTimeline from './utils/ScheduleTimeline'
 import AvstemmingBoard from './utils/AvstemmingBoard'
 import AvstemmingHeader, { formatKr } from './utils/AvstemmingHeader'
-import LederApproveActions, { getApproveState, hasApprovalRole } from './utils/LederApproveActions'
+import { useNextDeadline } from './utils/NextDeadlineBox'
+import DeadlineBox from './utils/DeadlineBox'
+import LederApproveActions, { canLeadSchedule, getApproveState, hasApprovalRole } from './utils/LederApproveActions'
 import { APPROVAL_FLOW_NODES, ApprovalPipeline, ApprovalProcess } from './utils/ApprovalFlow'
 
 type ActionFilter = 'krever_handling' | 'ikke_utbetalt' | 'alle'
@@ -60,6 +62,7 @@ const AdminLeder = ({}) => {
     const [actionFilter, setActionFilter] = useState<ActionFilter>('krever_handling')
     const [searchFilterGroup, setSearchFilterGroup] = useState('')
     const [quickFilter, setQuickFilter] = useState<QuickFilter>(null)
+    const nesteFrist = useNextDeadline()
     const [bulk, setBulk] = useState<{ ids: string[]; label: string } | null>(null)
 
     const [errorMessage, setErrorMessage] = useState<string | null>(null)
@@ -212,7 +215,10 @@ const AdminLeder = ({}) => {
         const isExternal = value.user.ekstern == false
         const isDateMatching = periodMonthKey === selectedMonthKey
         const historicalLevels = actionFilter === 'krever_handling' ? HISTORICAL_NEEDS_APPROVAL_LEVELS : HISTORICAL_OPEN_APPROVE_LEVELS
-        const isHistoricalOpenPeriod = isHistoricalMonth(periodMonthKey) && historicalLevels.has(value.approve_level)
+        const isHistoricalOpenPeriod =
+            isHistoricalMonth(periodMonthKey) &&
+            historicalLevels.has(value.approve_level) &&
+            (actionFilter === 'krever_handling' ? hasApprovalRole(value, user) : true)
 
         // Apply other filtering conditions.
         const isNameMatching = value.user.name.toLowerCase().includes(searchFilter)
@@ -228,12 +234,19 @@ const AdminLeder = ({}) => {
         const isInSelectedMonthWithActionFilter = isDateMatching && isActionMatching
 
         // Historical periods: "Trenger godkjenning" shows only those still awaiting approval; other filters show all not yet paid out.
-        return (isInSelectedMonthWithActionFilter || isHistoricalOpenPeriod) && isNameMatching && isGroupMatch && isExternal
+        return (
+            canLeadSchedule(value, user) &&
+            (isInSelectedMonthWithActionFilter || isHistoricalOpenPeriod) &&
+            isNameMatching &&
+            isGroupMatch &&
+            isExternal
+        )
     })
 
     const scopeVakter = itemData.filter((value) => {
         const monthKey = moment(value.start_timestamp * 1000).format('YYYY-MM')
         return (
+            canLeadSchedule(value, user) &&
             (monthKey === selectedMonthKey || isHistoricalMonth(monthKey)) &&
             value.user.name.toLowerCase().includes(searchFilter) &&
             value.group.name.endsWith(searchFilterGroup) &&
@@ -324,6 +337,7 @@ const AdminLeder = ({}) => {
 
             <AvstemmingHeader
                 title="Ledergodkjenning"
+                subtitle="Vaktperioder i vaktlagene dine som du må ta stilling til."
                 badge={
                     actionFilter === 'krever_handling'
                         ? { label: 'Trenger godkjenning', color: 'warning' }
@@ -377,6 +391,7 @@ const AdminLeder = ({}) => {
                         selected={quickFilter?.kind === 'step' ? quickFilter.index : null}
                         onSelect={(index) => toggleQuick({ kind: 'step', index }, isStep(index))}
                         onClear={quickFilter ? () => setQuickFilter(null) : undefined}
+                        aside={<DeadlineBox deadline={nesteFrist} />}
                     />
                 }
                 controls={
@@ -420,11 +435,13 @@ const AdminLeder = ({}) => {
                 controlsEnd={
                     <Select label="Vaktlag" hideLabel size="small" value={searchFilterGroup} onChange={(e) => setSearchFilterGroup(e.target.value)}>
                         <option value="">Alle vaktlag</option>
-                        {groupNames.map((groupName) => (
-                            <option key={groupName} value={groupName}>
-                                {groupName}
-                            </option>
-                        ))}
+                        {groupNames
+                            .filter((groupName) => itemData.some((s) => s.group.name === groupName && canLeadSchedule(s, user)))
+                            .map((groupName) => (
+                                <option key={groupName} value={groupName}>
+                                    {groupName}
+                                </option>
+                            ))}
                     </Select>
                 }
             />

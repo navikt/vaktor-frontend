@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react'
 
-const NextDeadlineBox = () => {
+export const useNextDeadline = () => {
     const [nesteFrist, setNesteFrist] = useState<string | null>(null)
 
     useEffect(() => {
@@ -11,6 +11,12 @@ const NextDeadlineBox = () => {
             })
             .catch(() => setNesteFrist(null))
     }, [])
+
+    return nesteFrist
+}
+
+const NextDeadlineBox = () => {
+    const nesteFrist = useNextDeadline()
 
     return (
         <div

@@ -1,3 +1,4 @@
+import { ReactNode } from 'react'
 import { BodyShort, Button, Detail, HStack, VStack } from '@navikt/ds-react'
 import { ArrowUndoIcon, CheckmarkIcon, ChevronRightIcon, CogIcon } from '@navikt/aksel-icons'
 import { statusColor } from './StatusTag'
@@ -100,22 +101,30 @@ export const ApprovalProcess = ({ vakt }: { vakt: Schedules }) => {
                     const state = stateOf(i)
                     return (
                         <li key={step.role} aria-current={state === 'active' ? 'step' : undefined} title={step.detail}>
-                            <div
-                                style={{
-                                    height: state === 'active' ? 8 : 6,
-                                    borderRadius: 4,
-                                    background:
-                                        state === 'uncompleted'
-                                            ? 'var(--ax-border-neutral-subtle)'
-                                            : state === 'active'
-                                              ? `var(--ax-bg-${step.color}-strong)`
-                                              : `var(--ax-border-${step.color})`,
-                                }}
-                            />
+                            <div style={{ display: 'flex', alignItems: 'center', gap: 2, height: 14 }}>
+                                <div
+                                    style={{
+                                        flex: 1,
+                                        height: state === 'active' ? 8 : 6,
+                                        borderRadius: 4,
+                                        boxSizing: 'border-box',
+                                        background:
+                                            state === 'uncompleted'
+                                                ? 'transparent'
+                                                : state === 'active'
+                                                  ? `var(--ax-bg-${step.color}-strong)`
+                                                  : `var(--ax-border-${step.color})`,
+                                        border: state === 'uncompleted' ? '1px dashed var(--ax-border-neutral)' : undefined,
+                                    }}
+                                />
+                                {state === 'completed' && (
+                                    <CheckmarkIcon aria-hidden style={{ flexShrink: 0, fontSize: 14, color: `var(--ax-text-${step.color})` }} />
+                                )}
+                            </div>
                             <Detail
                                 weight={state === 'active' ? 'semibold' : undefined}
                                 style={{
-                                    marginTop: 'var(--ax-space-4)',
+                                    marginTop: 2,
                                     color: state === 'uncompleted' ? 'var(--ax-text-neutral-subtle)' : `var(--ax-text-${step.color})`,
                                     whiteSpace: 'nowrap',
                                     overflow: 'hidden',
@@ -145,9 +154,15 @@ export const ApprovalProcess = ({ vakt }: { vakt: Schedules }) => {
 
 export const APPROVAL_FLOW_NODES = [...APPROVAL_STEPS.map((s) => ({ role: s.role, levels: s.levels })), { role: DONE.role, levels: PAID_LEVELS }]
 
-type PipelineProps = { schedules: Schedules[]; selected?: number | null; onSelect?: (index: number) => void; onClear?: () => void }
+type PipelineProps = {
+    schedules: Schedules[]
+    selected?: number | null
+    onSelect?: (index: number) => void
+    onClear?: () => void
+    aside?: ReactNode
+}
 
-export const ApprovalPipeline = ({ schedules, selected = null, onSelect, onClear }: PipelineProps) => {
+export const ApprovalPipeline = ({ schedules, selected = null, onSelect, onClear, aside }: PipelineProps) => {
     const nodes = [
         ...APPROVAL_STEPS.map((step) => ({
             ...step,
@@ -159,7 +174,7 @@ export const ApprovalPipeline = ({ schedules, selected = null, onSelect, onClear
 
     return (
         <div>
-            <HStack justify="space-between" align="center" gap="space-8" wrap={false} style={{ minHeight: 32, marginBottom: 'var(--ax-space-4)' }}>
+            <HStack justify="space-between" align="center" gap="space-12" wrap style={{ minHeight: 40, marginBottom: 'var(--ax-space-8)' }}>
                 <HStack gap="space-6" align="center">
                     <BodyShort size="small" weight="semibold">
                         Godkjenningsløpet
@@ -168,11 +183,14 @@ export const ApprovalPipeline = ({ schedules, selected = null, onSelect, onClear
                         · hvem som gjør hva, og hvor mange vakter som venter på hvert steg{onSelect ? ' – klikk for å filtrere' : ''}
                     </Detail>
                 </HStack>
-                {onClear && (
-                    <Button size="xsmall" variant="tertiary" icon={<ArrowUndoIcon aria-hidden />} onClick={onClear}>
-                        Vis alle vakter
-                    </Button>
-                )}
+                <HStack gap="space-12" align="center" style={{ marginLeft: 'auto' }}>
+                    {onClear && (
+                        <Button size="xsmall" variant="tertiary" icon={<ArrowUndoIcon aria-hidden />} onClick={onClear}>
+                            Vis alle vakter
+                        </Button>
+                    )}
+                    {aside}
+                </HStack>
             </HStack>
             <ol style={{ listStyle: 'none', margin: 0, padding: 0, display: 'flex', flexWrap: 'wrap', gap: 'var(--ax-space-4)' }}>
                 {nodes.map((node, i) => {
