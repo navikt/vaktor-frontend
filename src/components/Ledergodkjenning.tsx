@@ -35,7 +35,7 @@ import ErrorModal from './utils/ErrorModal'
 import ScheduleTimeline from './utils/ScheduleTimeline'
 import AvstemmingBoard from './utils/AvstemmingBoard'
 import AvstemmingHeader, { formatKr } from './utils/AvstemmingHeader'
-import LederApproveActions, { getApproveState } from './utils/LederApproveActions'
+import LederApproveActions, { getApproveState, hasApprovalRole } from './utils/LederApproveActions'
 import { APPROVAL_FLOW_NODES, ApprovalPipeline, ApprovalProcess } from './utils/ApprovalFlow'
 
 type ActionFilter = 'krever_handling' | 'ikke_utbetalt' | 'alle'
@@ -197,20 +197,8 @@ const AdminLeder = ({}) => {
     if (itemData === undefined) return <></>
     if (selectedMonth === undefined) setSelected(new Date())
 
-    const isVakthaverVaktsjefForGroup = (schedule: Schedules): boolean => {
-        const isVaktsjefInGroup =
-            schedule.user.group_roles?.some((groupRole) => groupRole.group_id === schedule.group_id && groupRole.role?.title === 'vaktsjef') ?? false
-        const isGlobalVaktsjef = schedule.user.roles?.some((role) => role.title === 'vaktsjef') ?? false
-        return isVaktsjefInGroup || isGlobalVaktsjef
-    }
-
-    const isActionableForUser = (schedule: Schedules): boolean => {
-        const canApproveAsBDM = hasAnyRole(user, ['bdm']) && schedule.approve_level === 3
-        const canApproveAsVaktsjef = hasRoleInGroup(user, schedule.group_id, ['vaktsjef']) && schedule.approve_level === 1
-        const canApproveAsLeveranseleder =
-            hasRoleInGroup(user, schedule.group_id, ['leveranseleder']) && schedule.approve_level === 1 && isVakthaverVaktsjefForGroup(schedule)
-        return canApproveAsBDM || canApproveAsVaktsjef || canApproveAsLeveranseleder
-    }
+    const isActionableForUser = (schedule: Schedules): boolean =>
+        (schedule.approve_level === 1 || schedule.approve_level === 3) && hasApprovalRole(schedule, user)
 
     const isNotPaidForUser = (schedule: Schedules): boolean => {
         if (hasAnyRole(user, ['bdm']) && schedule.approve_level <= 3) return true
@@ -443,6 +431,7 @@ const AdminLeder = ({}) => {
 
             <AvstemmingBoard
                 vaktliste={displayedVakter}
+                relationSchedules={itemData}
                 groupBy="group"
                 groupKeyFn={(s) => `${moment(s.start_timestamp * 1000).format('MMMM YYYY')} · ${s.group.name}`}
                 renderGroupHeader={(_, schedules) => <ScheduleTimeline schedules={schedules} />}

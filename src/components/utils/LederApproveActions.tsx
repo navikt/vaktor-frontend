@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { BodyShort, Button, Detail, HStack, Modal, VStack } from '@navikt/ds-react'
 import { ArrowUndoIcon, CheckmarkIcon } from '@navikt/aksel-icons'
 import { Schedules, User } from '../../types/types'
+import { hasAnyRole, hasRoleInGroup } from '../../utils/roles'
 
 export type ApproveState = {
     isOwn: boolean
@@ -12,12 +13,33 @@ export type ApproveState = {
     reason: string | null
 }
 
+const isVakthaverVaktsjefForGroup = (vakt: Schedules) =>
+    (vakt.user.group_roles?.some((gr) => gr.group_id === vakt.group_id && gr.role?.title === 'vaktsjef') ?? false) ||
+    (vakt.user.roles?.some((role) => role.title === 'vaktsjef') ?? false)
+
+export const hasApprovalRole = (vakt: Schedules, user: User): boolean => {
+    switch (vakt.approve_level) {
+        case 0:
+            return hasRoleInGroup(user, vakt.group_id, ['vaktsjef', 'leveranseleder'])
+        case 1:
+            return (
+                hasRoleInGroup(user, vakt.group_id, ['vaktsjef']) ||
+                (hasRoleInGroup(user, vakt.group_id, ['leveranseleder']) && isVakthaverVaktsjefForGroup(vakt))
+            )
+        case 3:
+            return hasAnyRole(user, ['bdm'])
+        default:
+            return false
+    }
+}
+
 export const getApproveState = (vakt: Schedules, user: User): ApproveState => {
     const level = vakt.approve_level
     const isOwn = vakt.user_id.toLowerCase() === user.id.toLowerCase()
     const latest = vakt.cost.length > 0 ? vakt.cost[vakt.cost.length - 1] : undefined
     const hasKoststed = !!user.bdm_koststeder && !!latest && user.bdm_koststeder.includes(latest.koststed)
     const notFinished = vakt.end_timestamp > Date.now() / 1000
+    const hasRole = hasApprovalRole(vakt, user)
 
     const reason = isOwn
         ? 'Du kan ikke godkjenne din egen vakt.'
@@ -29,12 +51,14 @@ export const getApproveState = (vakt: Schedules, user: User): ApproveState => {
               ? 'Godkjennes av BDM med tilgang til koststedet.'
               : level >= 4
                 ? 'Ferdig godkjent.'
-                : null
+                : !hasRole
+                  ? 'Du har ikke rollen som godkjenner dette steget.'
+                  : null
 
     return {
         isOwn,
         canApprove: reason === null,
-        canDisprove: !isOwn && level === 1,
+        canDisprove: !isOwn && level === 1 && hasRole,
         needsConfirm: level === 0,
         label: level === 3 ? 'Til utbetaling' : 'Godkjenn',
         reason,

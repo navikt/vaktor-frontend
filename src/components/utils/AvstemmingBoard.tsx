@@ -37,6 +37,7 @@ export type AdminActions = {
 
 type Props = {
     vaktliste: Schedules[]
+    relationSchedules?: Schedules[]
     groupBy: GroupBy
     groupKeyFn?: (s: Schedules) => string
     renderGroupHeader?: (groupKey: string, schedules: Schedules[]) => ReactNode
@@ -65,6 +66,7 @@ const shortDate = (ts: number) => moment(ts * 1000).format('DD.MM.YY HH:mm')
 
 const AvstemmingBoard = ({
     vaktliste,
+    relationSchedules,
     groupBy,
     groupKeyFn,
     renderGroupHeader,
@@ -84,18 +86,19 @@ const AvstemmingBoard = ({
     const [collapsed, setCollapsed] = useState<Set<string>>(new Set())
 
     const { derived, groupName, links } = useMemo(() => {
-        const index = buildBytteIndex(vaktliste)
-        const names = new Map(vaktliste.map((s) => [s.group_id, s.group.name]))
+        const others = relationSchedules ?? vaktliste
+        const index = buildBytteIndex(others)
+        const names = new Map(others.map((s) => [s.group_id, s.group.name]))
         const nameOf = (id: string) => names.get(id) ?? id
         const map = new Map<string, Derived>()
         for (const v of vaktliste) {
             const overlapping = v.overlapping_schedules ?? []
             map.set(v.id, {
-                model: buildChangeModel(v, vaktliste, overlapping, nameOf, index),
-                zeroTimeReason: getZeroTimeReason(v, vaktliste, index),
+                model: buildChangeModel(v, others, overlapping, nameOf, index),
+                zeroTimeReason: getZeroTimeReason(v, others, index),
                 overlapping,
                 errorCount: getCalculationErrors(v).length,
-                bytteFra: isBytte(v) ? findVaktForBytte(v, vaktliste) : undefined,
+                bytteFra: isBytte(v) ? findVaktForBytte(v, others) : undefined,
             })
         }
         const links = new Map<string, Set<string>>()
@@ -110,7 +113,7 @@ const AvstemmingBoard = ({
             }
         }
         return { derived: map, groupName: nameOf, links }
-    }, [vaktliste])
+    }, [vaktliste, relationSchedules])
 
     const related = useMemo(() => {
         const result = new Set<string>()
@@ -344,6 +347,7 @@ const AvstemmingBoard = ({
                                                                         select()
                                                                     }}
                                                                     aria-pressed={isSelected}
+                                                                    className="vakt-name-button"
                                                                     style={{
                                                                         all: 'unset',
                                                                         cursor: 'pointer',

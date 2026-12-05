@@ -34,7 +34,7 @@ export const buildChangeModel = (
     const { start_timestamp: start, end_timestamp: end } = vakt
     const isOrdinary = vakt.type === 'ordinær vakt'
     const bytterSchedules = isOrdinary ? getBytterForVakt(vakt, others, index) : []
-    const remaining = isOrdinary ? getEffectiveSegments(vakt, bytterSchedules) : [[start, end] as Interval]
+    const remaining: Interval[] = end <= start ? [] : isOrdinary ? getEffectiveSegments(vakt, bytterSchedules) : [[start, end] as Interval]
 
     const toSpan = (s: { id: string; start_timestamp: number; end_timestamp: number }, label: string): Span | null => {
         const c = clip(s.start_timestamp, s.end_timestamp, start, end)

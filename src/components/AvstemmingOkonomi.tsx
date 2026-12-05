@@ -651,6 +651,7 @@ const AvstemmingOkonomi = () => {
 
     const boardProps = {
         vaktliste: displayedVakter,
+        relationSchedules: idSearchResults !== null ? undefined : itemData,
         isDarkMode,
         loading,
         admin: isAdmin

@@ -65,7 +65,11 @@ export const ApprovalProcess = ({ vakt }: { vakt: Schedules }) => {
 
     const isRerun = level >= 6 && level <= 8
     const steps = [...APPROVAL_STEPS.map((s) => ({ ...s, color: stepColor(s) })), { ...DONE, manual: false }]
-    const stateOf = (i: number): StepState => (isRerun || i < current ? 'completed' : i === current ? 'active' : 'uncompleted')
+    const stateOf = (i: number): StepState => {
+        if (i < current) return 'completed'
+        if (i === current) return current >= APPROVAL_STEPS.length ? 'completed' : 'active'
+        return isRerun && steps[i].manual ? 'completed' : 'uncompleted'
+    }
     const active = current < APPROVAL_STEPS.length ? APPROVAL_STEPS[current] : null
 
     const next =
@@ -128,7 +132,7 @@ export const ApprovalProcess = ({ vakt }: { vakt: Schedules }) => {
                     )
                 })}
             </ol>
-            {active && !isRerun && (
+            {active && (
                 <HStack gap="space-6" align="center" wrap>
                     <Detail weight="semibold">Venter på {active.role.toLowerCase()}</Detail>
                     <ActionLabel action={active.action} manual={active.manual} />
