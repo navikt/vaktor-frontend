@@ -206,3 +206,65 @@ nav.festive {
   outline: 3px solid var(--ax-border-focus);
   outline-offset: 2px;
 }
+
+.timeline-bar {
+  transition:
+    transform 120ms ease-out,
+    box-shadow 120ms ease-out,
+    opacity 120ms ease-out;
+}
+.timeline-bar:focus-visible {
+  outline: 3px solid var(--ax-border-focus);
+  outline-offset: 2px;
+}
+@keyframes timeline-hover-in {
+  from {
+    opacity: 0;
+    margin-top: 4px;
+  }
+  to {
+    opacity: 1;
+    margin-top: 0;
+  }
+}
+.timeline-hover-card {
+  animation: timeline-hover-in 120ms ease-out;
+}
+@media (prefers-reduced-motion: reduce) {
+  .timeline-bar {
+    transition: none;
+  }
+  .timeline-hover-card {
+    animation: none;
+  }
+}
+
+@property --deadline-angle {
+  syntax: '<angle>';
+  inherits: false;
+  initial-value: 0deg;
+}
+.deadline-box--urgent {
+  animation:
+    deadline-spin 3.5s linear infinite,
+    deadline-pulse 3s ease-in-out infinite;
+}
+@keyframes deadline-spin {
+  to {
+    --deadline-angle: 360deg;
+  }
+}
+@keyframes deadline-pulse {
+  0%,
+  100% {
+    box-shadow: 0 0 0 0 color-mix(in srgb, var(--ax-border-danger) 0%, transparent);
+  }
+  50% {
+    box-shadow: 0 0 14px 2px color-mix(in srgb, var(--ax-border-danger) 28%, transparent);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .deadline-box--urgent {
+    animation: none;
+  }
+}

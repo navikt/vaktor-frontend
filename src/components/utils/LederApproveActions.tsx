@@ -2,7 +2,7 @@ import { useState } from 'react'
 import { BodyShort, Button, Detail, HStack, Modal, VStack } from '@navikt/ds-react'
 import { ArrowUndoIcon, CheckmarkIcon } from '@navikt/aksel-icons'
 import { Schedules, User } from '../../types/types'
-import { hasAnyRole, hasRoleInGroup } from '../../utils/roles'
+import { hasAnyRole, hasGlobalRole, hasRoleInGroup } from '../../utils/roles'
 
 export type ApproveState = {
     isOwn: boolean
@@ -17,7 +17,15 @@ const isVakthaverVaktsjefForGroup = (vakt: Schedules) =>
     (vakt.user.group_roles?.some((gr) => gr.group_id === vakt.group_id && gr.role?.title === 'vaktsjef') ?? false) ||
     (vakt.user.roles?.some((role) => role.title === 'vaktsjef') ?? false)
 
+const GLOBAL_LEADER_ROLES = ['admin', 'bdm', 'okonomi', 'personalleder', 'leveranseleder']
+const GROUP_LEADER_ROLES = ['vaktsjef', 'leveranseleder', 'personalleder']
+
+/** Leder for vaktas vaktlag (eller global lederrolle). Å bare være vakthaver i vaktlaget gir ikke tilgang. */
+export const canLeadSchedule = (vakt: Schedules, user: User): boolean =>
+    hasGlobalRole(user, GLOBAL_LEADER_ROLES) || hasAnyRole(user, ['bdm', 'admin']) || hasRoleInGroup(user, vakt.group_id, GROUP_LEADER_ROLES)
+
 export const hasApprovalRole = (vakt: Schedules, user: User): boolean => {
+    if (!canLeadSchedule(vakt, user)) return false
     switch (vakt.approve_level) {
         case 0:
             return hasRoleInGroup(user, vakt.group_id, ['vaktsjef', 'leveranseleder'])

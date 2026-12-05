@@ -1,77 +1,47 @@
-import { Modal, Button, Alert, Heading, BodyLong } from '@navikt/ds-react'
-import { Telephone, Dialog, InformationColored, Clock, CoApplicant } from '@navikt/ds-icons'
-import '@navikt/ds-css'
-import styled from 'styled-components'
-import { useEffect, useState } from 'react'
-import UserInfoDetails from './utils/UserInfoDetails'
+import { BodyShort, CopyButton, Detail, HStack, Link, Modal, Tag, VStack } from '@navikt/ds-react'
+import { PhoneIcon } from '@navikt/aksel-icons'
 
-export const InformationLine = styled.div<{ leftPosition?: number }>`
-    display: block;
-    padding-left: ${(props) => props.leftPosition}px;
-`
+type Props = { onClose: () => void; groupName: string; groupType?: string; groupTelephone?: string; color?: string }
 
-export const HeadingIcon = styled.div`
-    display: inline-block;
-    position: absolute;
-    top: 40px;
-`
-
-export const InfoHeadWrapper = styled.div`
-    display: inline-block;
-    position: relative;
-    left: 40px;
-`
-
-export const IconWrapper = styled.div<{ topPosition: number; leftPosition?: number }>`
-    display: inline-block;
-    position: absolute;
-    top: ${(props) => props.topPosition}px;
-    left: 15px;
-`
-
-export const InfoTextWrapper = styled.div`
-    display: inline-block;
-    position: relative;
-    left: 20px;
-`
-
-export const Spacer = styled.div<{ height: number }>`
-    height: ${(props) => props.height}px;
-`
-const iconStyle = {
-    display: 'flex',
-    justifyContent: 'center',
-    alignItems: 'center',
-    height: '53px',
-    marginRight: '10px',
-}
-
-const GroupDetailsModal = (props: { handleClose: Function; groupName: string; groupType?: string; groupTelephone?: string }) => {
-    useEffect(() => {}, [])
-
-    const phonetext = props.groupTelephone == '??' ? 'n/a' : '(+47) ' + props.groupTelephone
+const GroupDetailsModal = ({ onClose, groupName, groupType, groupTelephone, color }: Props) => {
+    const phone = groupTelephone && groupTelephone !== '??' ? groupTelephone : null
+    const type = groupType === 'Midlertidlig' ? 'Midlertidig' : groupType
 
     return (
-        <>
-            <Modal
-                open={true}
-                aria-label="Informasjons-modal for vaktlag"
-                onClose={() => props.handleClose()}
-                header={{
-                    label: 'Informasjon om vaktlag',
-                    icon: <InformationColored />,
-                    heading: props.groupName,
-                }}
-                width="medium"
-                closeOnBackdropClick
-            >
-                <Modal.Body>
-                    <UserInfoDetails infoName="Vakttype: " infoText={props.groupType!} icon={<CoApplicant style={iconStyle} />} />
-
-                    <UserInfoDetails infoName="Vaktnummer: " infoText={phonetext} icon={<Telephone style={iconStyle} />} />
-                </Modal.Body>
-            </Modal>
-        </>
+        <Modal open onClose={onClose} header={{ heading: groupName, label: 'Vaktlag', size: 'small' }} width="small" closeOnBackdropClick>
+            <Modal.Body>
+                <VStack
+                    gap="space-16"
+                    style={{ borderLeft: color ? `6px solid ${color}` : undefined, paddingLeft: color ? 'var(--ax-space-16)' : 0 }}
+                >
+                    {type && (
+                        <VStack gap="space-4">
+                            <Detail style={{ color: 'var(--ax-text-neutral-subtle)' }}>Vakttype</Detail>
+                            <div>
+                                <Tag size="small" variant="moderate" data-color={type === 'Midlertidig' ? 'meta-purple' : 'neutral'}>
+                                    {type}
+                                </Tag>
+                            </div>
+                        </VStack>
+                    )}
+                    <VStack gap="space-4">
+                        <Detail style={{ color: 'var(--ax-text-neutral-subtle)' }}>Vaktnummer</Detail>
+                        {phone ? (
+                            <HStack gap="space-6" align="center">
+                                <PhoneIcon aria-hidden />
+                                <Link href={`tel:+47${phone.replace(/\s/g, '')}`}>(+47) {phone}</Link>
+                                <CopyButton size="xsmall" copyText={phone} title="Kopier vaktnummer" />
+                            </HStack>
+                        ) : (
+                            <BodyShort size="small" style={{ color: 'var(--ax-text-neutral-subtle)' }}>
+                                Ikke oppgitt
+                            </BodyShort>
+                        )}
+                    </VStack>
+                </VStack>
+            </Modal.Body>
+        </Modal>
     )
 }
+
 export default GroupDetailsModal

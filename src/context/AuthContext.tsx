@@ -3,10 +3,12 @@ import { User } from '../types/types'
 
 type authContextType = {
     user: User
+    refreshUser: () => Promise<void>
 }
 
 const authContextDefaultValues: authContextType = {
     user: {} as User,
+    refreshUser: async () => {},
 }
 
 const AuthContext = createContext<authContextType>(authContextDefaultValues)
@@ -24,15 +26,17 @@ export const AuthProvider = ({ children }: Props) => {
 
     const fetchUser = async () => {
         return fetch(`/api/get_me`)
-            .then((res) => res.json())
-            .then((userJson) => setUser(userJson))
+            .then((res) => (res.ok ? res.json() : null))
+            .then((userJson) => {
+                if (userJson) setUser(userJson)
+            })
     }
 
     useEffect(() => {
         fetchUser()
     }, [])
 
-    const value = { user }
+    const value = { user, refreshUser: fetchUser }
 
     return (
         <>

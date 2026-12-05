@@ -1,7 +1,7 @@
 import React, { useState } from 'react'
 import Link from 'next/link'
 import { Button, Dropdown, BodyShort, HStack } from '@navikt/ds-react'
-import { MenuHamburgerIcon, MoonIcon, SunIcon, MonitorIcon } from '@navikt/aksel-icons'
+import { MenuHamburgerIcon, MoonIcon, SunIcon, MonitorIcon, PersonPencilIcon } from '@navikt/aksel-icons'
 import Image from 'next/image'
 
 import { useAuth } from '../../context/AuthContext'
@@ -10,6 +10,7 @@ import { User } from '../../types/types'
 import * as Routes from '../../types/routes'
 import { hasAnyRole } from '../../utils/roles'
 import ChristmasLights, { isChristmasSeason } from './ChristmasLights'
+import ProfileModal from '../ProfileModal'
 
 type NavRoute = {
     route: (typeof Routes)[keyof typeof Routes]
@@ -18,6 +19,7 @@ type NavRoute = {
 
 const Navbar: React.FC = () => {
     const { user } = useAuth()
+    const [profileOpen, setProfileOpen] = useState(false)
     const { theme, preference, setThemePreference } = useTheme()
     const today = new Date()
     const greetings = ['Hei, ', today.getMonth() === 11 ? 'God jul, ' : ''].filter(Boolean)
@@ -86,7 +88,7 @@ const Navbar: React.FC = () => {
                 ))}
 
                 {/* Show remaining items in dropdown if more than MAX_VISIBLE_ITEMS */}
-                {visibleRoutes.length > MAX_VISIBLE_ITEMS && (
+                {user.id && (
                     <Dropdown>
                         <Button
                             as={Dropdown.Toggle}
@@ -103,6 +105,15 @@ const Navbar: React.FC = () => {
                                         {navRoute.route.NAME}
                                     </Dropdown.Menu.List.Item>
                                 ))}
+                            </Dropdown.Menu.List>
+                            {visibleRoutes.length > MAX_VISIBLE_ITEMS && <Dropdown.Menu.Divider />}
+                            <Dropdown.Menu.List>
+                                <Dropdown.Menu.List.Item onClick={() => setProfileOpen(true)}>
+                                    <HStack as="span" gap="space-8" align="center">
+                                        <PersonPencilIcon aria-hidden />
+                                        Min profil
+                                    </HStack>
+                                </Dropdown.Menu.List.Item>
                             </Dropdown.Menu.List>
                         </Dropdown.Menu>
                     </Dropdown>
@@ -151,6 +162,7 @@ const Navbar: React.FC = () => {
                     </Dropdown.Menu>
                 </Dropdown>
             </nav>
+            {profileOpen && <ProfileModal onClose={() => setProfileOpen(false)} />}
         </>
     )
 }

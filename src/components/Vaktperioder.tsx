@@ -1,30 +1,46 @@
 import {
-    Button,
-    Table,
-    DatePicker,
-    useDatepicker,
-    HelpText,
-    Pagination,
     Alert,
-    Select,
-    ToggleGroup,
-    Modal,
-    BodyLong,
+    BodyShort,
+    Box,
+    Button,
+    DatePicker,
+    Detail,
     Heading,
+    HelpText,
+    HGrid,
+    HStack,
+    Modal,
+    Pagination,
+    Select,
+    Table,
     Tabs,
+    Tag,
+    ToggleGroup,
+    useDatepicker,
+    VStack,
 } from '@navikt/ds-react'
+import { ArrowUndoIcon, CalendarIcon, ClockDashedIcon, PersonGroupIcon, PlusIcon } from '@navikt/aksel-icons'
 import moment from 'moment'
-import { useEffect, useState, Dispatch } from 'react'
+import { useEffect, useState, Dispatch, ReactNode } from 'react'
 import { useAuth } from '../context/AuthContext'
-import { useTheme } from '../context/ThemeContext'
 import { Schedules, User, Vaktlag } from '../types/types'
-import { hasRoleInGroup } from '../utils/roles'
+import { ADMIN_ROLES, hasAnyRole, hasRoleInGroup } from '../utils/roles'
 import DatePickeroo from './MidlertidigeVaktperioder'
 import PerioderOptions from './PerioderOptions'
 import SchedulePreview from './SchedulePreview'
 import BulkDeleteSchedules from './BulkDeleteSchedules'
 import { DndContext, closestCenter, PointerSensor, useSensor, useSensors } from '@dnd-kit/core'
 import { arrayMove, SortableContext } from '@dnd-kit/sortable'
+
+const EXCLUDED_ROLE_ID = '0d20adfe-2eae-446a-ae1c-3502d7ff33c4'
+const INACTIVE_ORDER_INDEX = 100
+const RECENT_WINDOW_DAYS = 180
+const HOURS = Array.from({ length: 24 }, (_, h) => h)
+const PERSON_PALETTE = ['accent', 'warning', 'success', 'meta-purple', 'brand-magenta', 'meta-lime', 'danger', 'brand-beige', 'info', 'brand-blue']
+
+const PersonDot = ({ color }: { color: string }) => (
+    <span aria-hidden style={{ width: 10, height: 10, borderRadius: '50%', background: color, flexShrink: 0, display: 'inline-block' }} />
+)
 
 const createSchedule = async (
     users: User[],
@@ -94,87 +110,99 @@ const createTempSchedule = async (
         })
 }
 
-const mapResponse = (schedules: Schedules[], page: number, setPage: Dispatch<number>, error: string) => {
+const Card = ({ title, icon, aside, children }: { title: string; icon?: ReactNode; aside?: ReactNode; children: ReactNode }) => (
+    <Box background="raised" borderColor="neutral-subtle" borderWidth="1" borderRadius="12" padding="space-20">
+        <VStack gap="space-16">
+            <HStack justify="space-between" align="center" gap="space-8">
+                <HStack gap="space-8" align="center">
+                    {icon && (
+                        <span aria-hidden style={{ display: 'flex', fontSize: 20, color: 'var(--ax-text-neutral-subtle)' }}>
+                            {icon}
+                        </span>
+                    )}
+                    <Heading level="2" size="small">
+                        {title}
+                    </Heading>
+                </HStack>
+                {aside}
+            </HStack>
+            {children}
+        </VStack>
+    </Box>
+)
+
+const weekLabel = (start: number, end: number) => {
+    const a = moment(start * 1000).isoWeek()
+    const b = moment(end * 1000).isoWeek()
+    return a === b ? `Uke ${a}` : `Uke ${a}–${b}`
+}
+
+const isActiveMember = (u: User) => u.group_order_index !== INACTIVE_ORDER_INDEX && !u.roles.some((role) => role.id === EXCLUDED_ROLE_ID)
+
+const ResultView = ({ schedules, error }: { schedules: Schedules[]; error: string }) => {
+    const [page, setPage] = useState(1)
     const rowsPerPage = 10
-    let sortData = schedules
-    sortData = sortData.slice((page - 1) * rowsPerPage, page * rowsPerPage)
+
     if (error !== '') {
         return (
-            <div style={{ height: '60vh' }}>
-                <Alert
-                    style={{
-                        maxWidth: '50%',
-                        minWidth: '550px',
-                        margin: 'auto',
-                    }}
-                    variant="error"
-                >
-                    Woopsie, det har skjedd en feil. <br />
+            <VStack gap="space-16" style={{ maxWidth: 640, margin: 'var(--ax-space-32) auto' }}>
+                <Alert variant="error">
+                    Noe gikk galt da vaktene skulle opprettes.
+                    <br />
                     <i>{error}</i>
                 </Alert>
-                <Button style={{ marginTop: '20px' }} onClick={() => window.location.reload()}>
-                    Last inn siden på nytt
-                </Button>
-            </div>
+                <div>
+                    <Button variant="secondary" onClick={() => window.location.reload()}>
+                        Last inn siden på nytt
+                    </Button>
+                </div>
+            </VStack>
         )
     }
+
     return (
-        <div
-            className="grid gap-4"
-            style={{
-                maxWidth: '650px',
-                margin: 'auto',
-                display: 'flex',
-                flexDirection: 'column',
-                alignItems: 'center',
-                gap: '20px',
-            }}
-        >
-            <Alert variant="success">Disse vaktene ble opprettet:</Alert>
+        <VStack gap="space-16" style={{ maxWidth: 640, margin: 'var(--ax-space-32) auto' }}>
+            <Alert variant="success">{schedules.length} vakter ble opprettet.</Alert>
             <Table size="small">
                 <Table.Header>
                     <Table.Row>
                         <Table.HeaderCell scope="col">Navn</Table.HeaderCell>
                         <Table.HeaderCell scope="col">Uke</Table.HeaderCell>
+                        <Table.HeaderCell scope="col">Periode</Table.HeaderCell>
                     </Table.Row>
                 </Table.Header>
                 <Table.Body>
-                    {sortData.map((schedule: Schedules, idx: number) => (
-                        <Table.Row key={idx}>
-                            <Table.HeaderCell
-                                scope="row"
-                                style={{
-                                    minWidth: '210px',
-                                    maxWidth: '210px',
-                                }}
-                            >
-                                {schedule.user.name}
-                            </Table.HeaderCell>
-
-                            <Table.DataCell>
-                                Uke: {moment(schedule.start_timestamp * 1000).week()}{' '}
-                                {moment(schedule.start_timestamp * 1000).week() < moment(schedule.end_timestamp * 1000).week()
-                                    ? ' - ' + moment(schedule.end_timestamp * 1000).week()
-                                    : ''}
-                                <br />
+                    {schedules.slice((page - 1) * rowsPerPage, page * rowsPerPage).map((schedule) => (
+                        <Table.Row key={schedule.id ?? `${schedule.user_id}-${schedule.start_timestamp}`}>
+                            <Table.HeaderCell scope="row">{schedule.user.name}</Table.HeaderCell>
+                            <Table.DataCell>{weekLabel(schedule.start_timestamp, schedule.end_timestamp)}</Table.DataCell>
+                            <Table.DataCell style={{ fontVariantNumeric: 'tabular-nums' }}>
+                                {moment.unix(schedule.start_timestamp).format('DD.MM.YY HH:mm')} –{' '}
+                                {moment.unix(schedule.end_timestamp).format('DD.MM.YY HH:mm')}
                             </Table.DataCell>
                         </Table.Row>
                     ))}
                 </Table.Body>
             </Table>
-            <Pagination page={page} onPageChange={setPage} count={Math.ceil(schedules.length / rowsPerPage)} style={{ marginLeft: '0' }} />
-            <Button style={{ marginTop: '20px' }} onClick={() => window.location.reload()}>
-                Last inn siden på nytt
-            </Button>
-        </div>
+            {schedules.length > rowsPerPage && (
+                <Pagination page={page} onPageChange={setPage} count={Math.ceil(schedules.length / rowsPerPage)} size="small" />
+            )}
+            <div>
+                <Button onClick={() => window.location.reload()}>Tilbake til vaktperioder</Button>
+            </div>
+        </VStack>
     )
 }
 
 const Vaktperioder = () => {
     const { user } = useAuth()
-    const { theme } = useTheme()
-    const isDarkMode = theme === 'dark'
     const [itemData, setItemData] = useState<User[]>([])
+    const [savedOrder, setSavedOrder] = useState<Map<string, number> | null>(null)
+    const [rotationApplied, setRotationApplied] = useState(false)
+    const [recentVakter, setRecentVakter] = useState<Schedules[]>([])
+    const [recentFor, setRecentFor] = useState('')
+    const [colorOrder, setColorOrder] = useState<string[]>([])
+    const [reloadKey, setReloadKey] = useState(0)
     const [response, setResponse] = useState([])
     const [responseError, setResponseError] = useState('')
     const [loading, setLoading] = useState(false)
@@ -182,17 +210,20 @@ const Vaktperioder = () => {
     const [rolloverDay, setRolloverDay] = useState<number>(2)
     const [rolloverTime, setRolloverTime] = useState<number>(12)
     const [endTimestamp, setEndTimestamp] = useState<number>(0)
-    const [page, setPage] = useState(1)
 
     const [open, setOpen] = useState(false)
     const [activeTab, setActiveTab] = useState('opprett')
 
-    const [selectedVaktlag, setSelctedVaktlag] = useState(user.groups[0].id)
+    const manageableGroups: Vaktlag[] = hasAnyRole(user, ADMIN_ROLES)
+        ? (user.groups ?? [])
+        : (user.groups ?? []).filter((group) => hasRoleInGroup(user, group.id, ['vaktsjef', 'leveranseleder']))
+    const [selectedVaktlag, setSelctedVaktlag] = useState(manageableGroups[0]?.id ?? '')
+    const activeVaktlag = manageableGroups.some((g) => g.id === selectedVaktlag) ? selectedVaktlag : (manageableGroups[0]?.id ?? '')
     const [lastVakt, setLastVakt] = useState<Schedules | undefined>()
     const [startTimestamp, setStartTimestamp] = useState<number>(0)
 
     const today = new Date()
-    const { datepickerProps, inputProps, selectedDay } = useDatepicker({
+    const { selectedDay } = useDatepicker({
         fromDate: new Date('Jan 01 2023'),
         toDate: new Date(today.getFullYear() + 2, today.getMonth(), today.getDate()),
         defaultSelected: today,
@@ -220,58 +251,18 @@ const Vaktperioder = () => {
         defaultSelected: today,
     })
 
-    const mapMembersMidlertidig = (members: User[]) =>
-        members.map((user, index) => {
-            if (user.group_order_index === undefined) {
-                user.group_order_index = index + 1
+    const memberOptions = (members: User[]) =>
+        members.map((member, index) => {
+            if (member.group_order_index === undefined) {
+                member.group_order_index = index + 1
             }
-            user.id = user.id.toUpperCase()
-            var options = {
-                name: user.name,
-                user_id: user.id,
-            }
+            member.id = member.id.toUpperCase()
             return (
-                <option key={index} value={JSON.stringify(options)}>
-                    {user.name}
+                <option key={member.id} value={JSON.stringify({ name: member.name, user_id: member.id })}>
+                    {member.name}
                 </option>
             )
         })
-
-    const mapForms = (forms: any) =>
-        forms.map((form: any, index: any) => {
-            // NB! be careful for Day time saving ( clock settings)
-            return (
-                <>
-                    {form.name !== '' ? (
-                        <Table.Row key={index}>
-                            <Table.DataCell>{form.name}</Table.DataCell>
-                            <Table.DataCell>
-                                {form.fromDate !== '' ? (
-                                    <>
-                                        {moment.unix(form.fromDate).format('L')} kl. {moment.unix(form.fromTime - 3600).format('HH:mm')}
-                                    </>
-                                ) : (
-                                    <></>
-                                )}{' '}
-                            </Table.DataCell>
-                            <Table.DataCell>
-                                {form.fromDate !== '' ? (
-                                    <>
-                                        {moment.unix(form.toDate).format('L')} kl. {moment.unix(form.toTime - 3600).format('HH:mm')}
-                                    </>
-                                ) : (
-                                    <></>
-                                )}
-                            </Table.DataCell>
-                        </Table.Row>
-                    ) : (
-                        <></>
-                    )}
-                </>
-            )
-        })
-
-    //// #####   Flere forms-greier
 
     const [forms, setForms] = useState([
         {
@@ -289,40 +280,24 @@ const Vaktperioder = () => {
         e.preventDefault()
         forms.forEach((form) => {
             if (form.user_id !== '' && form.fromDate !== 0 && form.toDate !== 0) {
-                console.log('Opprettet vakt: ', form.user_id)
                 createTempSchedule(form.user_id, form.group, form.fromDate + form.fromTime, form.toDate + form.toTime, setResponse, setResponseError)
-            } else {
-                console.log('Dette burde jo ikke skje da: ', form.name)
             }
         })
-        {
-            setOpen(true)
-        }
+        setOpen(true)
     }
 
     const handleAddForm = () => {
-        setForms([
-            ...forms,
-            {
-                name: '',
-                user_id: '',
-                group: '',
-                fromDate: 0,
-                fromTime: 0,
-                toDate: 0,
-                toTime: 0,
-            },
-        ])
+        setForms([...forms, { name: '', user_id: '', group: '', fromDate: 0, fromTime: 0, toDate: 0, toTime: 0 }])
     }
 
     const handleChildProps = (index: any, dateProps: any) => {
-        let newForms = [...forms]
+        const newForms = [...forms]
         newForms[index].fromDate = dateProps.from
         newForms[index].toDate = dateProps.to
         setForms(newForms)
     }
 
-    //// #####
+    const validForms = forms.filter((f) => f.user_id !== '' && f.fromDate !== 0 && f.toDate !== 0)
 
     useEffect(() => {
         if (selectedEndDay) {
@@ -346,61 +321,75 @@ const Vaktperioder = () => {
 
     useEffect(() => {
         if (startTimestamp > 0) {
-            // Set end date to 4 weeks (28 days) after start date
-            const endDate = new Date((startTimestamp + 28 * 24 * 60 * 60) * 1000)
-            setSelectedEnd(endDate)
+            setSelectedEnd(new Date((startTimestamp + 28 * 24 * 60 * 60) * 1000))
         }
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [startTimestamp])
 
     useEffect(() => {
-        Promise.all([fetch(`/api/get_my_groupmembers?group_id=${selectedVaktlag}`), fetch(`/api/last_schedule?group_id=${selectedVaktlag}`)])
-            .then(async ([membersRes, scheduleRes]) => {
-                const membersjson = await membersRes.json().catch((error) => {
-                    console.error(`Error parsing JSON from 'membersRes': ${error.message}`)
-                    return null
-                })
-
-                const schedulejson = await scheduleRes.json().catch((error) => {
-                    console.error(`Error parsing JSON from 'scheduleRes': ${error.message}`)
-                    return null
-                })
-
-                return [membersjson, schedulejson]
+        if (!activeVaktlag) return
+        let cancelled = false
+        const now = Math.floor(Date.now() / 1000)
+        const parse = async (res: Response, label: string) => {
+            if (!res.ok) return null
+            return res.json().catch((error) => {
+                console.error(`Error parsing JSON from '${label}': ${error.message}`)
+                return null
             })
-            .then(([groupMembersJson, lastVaktJson]) => {
-                if (!groupMembersJson || !lastVaktJson) {
-                    console.error('Error fetching data')
-                    // Sort itemData here to avoid duplicate index warnings
-                    setItemData(
-                        groupMembersJson
-                            .filter((user: User) => user.role !== 'leveranseleder')
-                            .filter((user: User) => hasRoleInGroup(user, selectedVaktlag, ['vakthaver', 'vaktsjef']))
-                            .sort((a: User, b: User) => a.group_order_index! - b.group_order_index!)
+        }
+
+        Promise.all([
+            fetch(`/api/get_my_groupmembers?group_id=${activeVaktlag}`).then((r) => parse(r, 'membersRes')),
+            fetch(`/api/last_schedule?group_id=${activeVaktlag}`).then((r) => parse(r, 'scheduleRes')),
+            fetch(`/api/group_schedules_with_limit?start_timestamp=${now - RECENT_WINDOW_DAYS * 86400}&end_timestamp=${now + 730 * 86400}`)
+                .then((r) => parse(r, 'recentRes'))
+                .catch(() => null),
+        ])
+            .then(([groupMembersJson, lastVaktJson, recentJson]) => {
+                if (cancelled) return
+                const recent: Schedules[] = (Array.isArray(recentJson) ? (recentJson as Schedules[]) : [])
+                    .filter((s) => s.group_id === activeVaktlag && s.type === 'ordinær vakt')
+                    .sort((a, b) => a.start_timestamp - b.start_timestamp)
+
+                const members: User[] = (Array.isArray(groupMembersJson) ? (groupMembersJson as User[]) : [])
+                    .filter((member) => member.role !== 'leveranseleder')
+                    .filter((member) => hasRoleInGroup(member, activeVaktlag, ['vakthaver', 'vaktsjef']))
+                    .sort((a, b) => a.group_order_index! - b.group_order_index!)
+
+                const lastStart = new Map<string, number>()
+                recent.forEach((s) => lastStart.set(s.user_id.toUpperCase(), s.start_timestamp))
+                const active = members.filter(isActiveMember)
+                const useRotation = active.some((m) => lastStart.has(m.id.toUpperCase()))
+
+                setSavedOrder(new Map(members.map((m) => [m.ressursnummer, m.group_order_index ?? 0])))
+                if (useRotation) {
+                    const rotated = [...active].sort(
+                        (a, b) =>
+                            (lastStart.get(a.id.toUpperCase()) ?? Number.MAX_SAFE_INTEGER) -
+                                (lastStart.get(b.id.toUpperCase()) ?? Number.MAX_SAFE_INTEGER) || a.group_order_index! - b.group_order_index!
                     )
-                    setIsMidlertidlig(user.groups.filter((group) => group.id == selectedVaktlag)[0].type === 'Midlertidlig')
-                    setLastVakt(undefined)
-                    setLoading(false)
-                    //return
+                    const position = new Map(rotated.map((m, i) => [m.ressursnummer, i + 1]))
+                    setItemData(members.map((m) => (position.has(m.ressursnummer) ? { ...m, group_order_index: position.get(m.ressursnummer) } : m)))
+                    setColorOrder(rotated.map((m) => m.id.toUpperCase()))
                 } else {
-                    // Sort itemData here to avoid duplicate index warnings
-                    setItemData(
-                        groupMembersJson
-                            .filter((user: User) => user.role !== 'leveranseleder')
-                            .filter((user: User) => hasRoleInGroup(user, selectedVaktlag, ['vakthaver', 'vaktsjef']))
-                            .sort((a: User, b: User) => a.group_order_index! - b.group_order_index!)
-                    )
-                    setIsMidlertidlig(user.groups.filter((group) => group.id == selectedVaktlag)[0].type === 'Midlertidlig')
-                    setLastVakt(lastVaktJson)
-                    setLoading(false)
+                    setItemData(members)
+                    setColorOrder(active.map((m) => m.id.toUpperCase()))
                 }
+                setRotationApplied(useRotation)
+                setRecentVakter(recent)
+                setRecentFor(activeVaktlag)
+                setIsMidlertidlig(user.groups.find((group) => group.id === activeVaktlag)?.type === 'Midlertidlig')
+                setLastVakt(lastVaktJson && lastVaktJson.end_timestamp ? lastVaktJson : undefined)
+                setLoading(false)
             })
             .catch((error) => {
                 console.error(`Error fetching data: ${error.message}`)
             })
-    }, [user, selectedVaktlag])
+        return () => {
+            cancelled = true
+        }
+    }, [user, activeVaktlag, reloadKey])
 
-    // DND-kit sensors and handlers
     const sensors = useSensors(
         useSensor(PointerSensor, {
             activationConstraint: {
@@ -409,12 +398,21 @@ const Vaktperioder = () => {
         })
     )
 
-    // IDs for DnD: use ressursnummer for uniqueness
-    const activeIds = itemData
-        .filter((user: User) => user.group_order_index !== 100)
-        .filter((user: User) => !user.roles.some((role) => role.id === '0d20adfe-2eae-446a-ae1c-3502d7ff33c4'))
-        .sort((a, b) => a.group_order_index! - b.group_order_index!)
-        .map((user) => user.ressursnummer)
+    const orderedActive = itemData.filter(isActiveMember).sort((a, b) => a.group_order_index! - b.group_order_index!)
+    const activeIds = orderedActive.map((member) => member.ressursnummer)
+
+    const colorFor = (userId: string) => {
+        const i = colorOrder.indexOf(userId.toUpperCase())
+        return i < 0 ? 'var(--ax-border-neutral-subtle)' : `var(--ax-bg-${PERSON_PALETTE[i % PERSON_PALETTE.length]}-strong)`
+    }
+
+    const nameFor = (userId: string) =>
+        itemData.find((m) => m.id.toUpperCase() === userId.toUpperCase())?.name ??
+        recentVakter.find((s) => s.user_id.toUpperCase() === userId.toUpperCase())?.user.name ??
+        userId
+
+    const lastStartByUser = new Map<string, Schedules>()
+    recentVakter.forEach((s) => lastStartByUser.set(s.user_id.toUpperCase(), s))
 
     const handleDragEnd = (event: any) => {
         const { active, over } = event
@@ -424,418 +422,443 @@ const Vaktperioder = () => {
         const overIndex = activeIds.indexOf(over.id)
 
         if (activeIndex !== -1 && overIndex !== -1) {
-            // Reorder the ressursnummer array
             const newActiveIds = arrayMove(activeIds, activeIndex, overIndex)
-
-            // Update itemData with new group_order_index values
-            const updated = itemData.map((user) => {
-                const newIndex = newActiveIds.indexOf(user.ressursnummer)
-                if (newIndex !== -1) {
-                    return { ...user, group_order_index: newIndex + 1 }
-                }
-                return user
+            const updated = itemData.map((member) => {
+                const newIndex = newActiveIds.indexOf(member.ressursnummer)
+                return newIndex !== -1 ? { ...member, group_order_index: newIndex + 1 } : member
             })
-
             setItemData(updated)
         }
     }
 
-    return (
-        <>
-            {response.length !== 0 || responseError !== '' ? (
-                isMidlertidlig ? (
-                    <>
-                        <Modal
-                            open={open}
-                            aria-label="Modal for midlertidige vakter"
-                            onClose={() => {
-                                setOpen((x) => !x)
-                                setResponse([])
-                                setForms([])
-                                setResponseError('')
-                                window.location.reload()
-                            }}
-                        >
-                            <Modal.Body>
-                                <Heading spacing level="2" size="medium">
-                                    Disse vaktene ble opprettet:
-                                </Heading>
-                                <BodyLong spacing>{mapForms(forms)}</BodyLong>
-                            </Modal.Body>
-                        </Modal>
-                    </>
-                ) : (
-                    mapResponse(response, page, setPage, responseError)
-                )
-            ) : (
-                <div
-                    style={{
-                        marginTop: '2vh',
-                        marginBottom: '3vh',
-                        display: 'grid',
-                        alignItems: 'center',
-                        justifyContent: 'space-around',
-                        gap: '20px',
+    const restoreSavedOrder = () => {
+        if (!savedOrder) return
+        setItemData(itemData.map((m) => (savedOrder.has(m.ressursnummer) ? { ...m, group_order_index: savedOrder.get(m.ressursnummer) } : m)))
+        setRotationApplied(false)
+    }
+
+    const effectiveStart = startTimestamp || (selectedDay ? selectedDay.getTime() / 1000 : 0)
+    const setEndWeeks = (weeks: number) => {
+        if (effectiveStart > 0) setSelectedEnd(new Date((effectiveStart + weeks * 7 * 86400) * 1000))
+    }
+
+    if (manageableGroups.length === 0) {
+        return (
+            <Alert variant="info" style={{ marginTop: '2vh' }}>
+                Du er ikke vaktsjef eller leveranseleder i noen vaktlag, og kan derfor ikke opprette vaktperioder.
+            </Alert>
+        )
+    }
+
+    if (response.length !== 0 || responseError !== '') {
+        if (isMidlertidlig) {
+            return (
+                <Modal
+                    open={open}
+                    header={{ heading: responseError ? 'Noe gikk galt' : 'Vakter opprettet', size: 'small' }}
+                    width="small"
+                    onClose={() => {
+                        setOpen(false)
+                        setResponse([])
+                        setForms([])
+                        setResponseError('')
+                        window.location.reload()
                     }}
                 >
-                    <div style={{ width: '43%', margin: 'auto' }}></div>
-                    <div
-                        style={{
-                            display: 'flex',
-                            alignContent: 'center',
-                            justifyContent: 'center',
-                        }}
-                    >
-                        {user.groups.length > 1 ? (
-                            <ToggleGroup defaultValue={user.groups[0].id} onChange={(e) => setSelctedVaktlag(e)}>
-                                {user.groups.map((group: Vaktlag) => (
-                                    <ToggleGroup.Item key={group.id} value={group.id}>
-                                        {' '}
-                                        {group.name}
-                                    </ToggleGroup.Item>
+                    <Modal.Body>
+                        {responseError ? (
+                            <Alert variant="error">{responseError}</Alert>
+                        ) : (
+                            <VStack gap="space-8">
+                                {validForms.map((form, i) => (
+                                    <BodyShort key={i} size="small">
+                                        <b>{form.name}</b> · {moment.unix(form.fromDate + form.fromTime).format('DD.MM.YY HH:mm')} –{' '}
+                                        {moment.unix(form.toDate + form.toTime).format('DD.MM.YY HH:mm')}
+                                    </BodyShort>
+                                ))}
+                            </VStack>
+                        )}
+                    </Modal.Body>
+                </Modal>
+            )
+        }
+        return <ResultView schedules={response} error={responseError} />
+    }
+
+    const selectedGroup = manageableGroups.find((g) => g.id === activeVaktlag)
+    const lastRecent = recentVakter.slice(-8)
+    const nextUp = orderedActive[0]
+
+    const recentCard = (
+        <Card title="Siste vakter" icon={<ClockDashedIcon />}>
+            {lastRecent.length === 0 ? (
+                <BodyShort size="small" style={{ color: 'var(--ax-text-neutral-subtle)' }}>
+                    Ingen vakter i vaktlaget de siste {RECENT_WINDOW_DAYS} dagene.
+                </BodyShort>
+            ) : (
+                <VStack as="ol" gap="space-4" style={{ listStyle: 'none', margin: 0, padding: 0 }}>
+                    {lastRecent.map((s, i) => {
+                        const isLast = i === lastRecent.length - 1
+                        return (
+                            <HStack
+                                as="li"
+                                key={s.id}
+                                justify="space-between"
+                                align="center"
+                                gap="space-8"
+                                wrap={false}
+                                style={{
+                                    padding: 'var(--ax-space-6) var(--ax-space-12)',
+                                    borderRadius: 'var(--ax-radius-8)',
+                                    borderLeft: `4px solid ${colorFor(s.user_id)}`,
+                                    background: isLast ? 'var(--ax-bg-accent-soft)' : 'var(--ax-bg-neutral-soft)',
+                                }}
+                            >
+                                <HStack gap="space-12" align="center" wrap={false} style={{ minWidth: 0 }}>
+                                    <Detail style={{ color: 'var(--ax-text-neutral-subtle)', width: 52, flexShrink: 0 }}>
+                                        Uke {moment.unix(s.start_timestamp).isoWeek()}
+                                    </Detail>
+                                    <PersonDot color={colorFor(s.user_id)} />
+                                    <BodyShort
+                                        size="small"
+                                        weight={isLast ? 'semibold' : undefined}
+                                        style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}
+                                    >
+                                        {s.user.name}
+                                    </BodyShort>
+                                </HStack>
+                                <HStack gap="space-8" align="center" wrap={false}>
+                                    <Detail
+                                        style={{ color: 'var(--ax-text-neutral-subtle)', fontVariantNumeric: 'tabular-nums', whiteSpace: 'nowrap' }}
+                                    >
+                                        {moment.unix(s.start_timestamp).format('DD.MM')}–{moment.unix(s.end_timestamp).format('DD.MM')}
+                                    </Detail>
+                                    {isLast && (
+                                        <Tag size="xsmall" variant="moderate" data-color="accent">
+                                            Siste
+                                        </Tag>
+                                    )}
+                                </HStack>
+                            </HStack>
+                        )
+                    })}
+                </VStack>
+            )}
+            {!isMidlertidlig && nextUp && lastRecent.length > 0 && (
+                <HStack gap="space-6" align="center">
+                    <Detail style={{ color: 'var(--ax-text-neutral-subtle)' }}>Neste i tur:</Detail>
+                    <HStack gap="space-6" align="center">
+                        <PersonDot color={colorFor(nextUp.id)} />
+                        <BodyShort size="small" weight="semibold">
+                            {nextUp.name}
+                        </BodyShort>
+                    </HStack>
+                </HStack>
+            )}
+        </Card>
+    )
+
+    const periodCard = (
+        <Card title="Periode" icon={<CalendarIcon />}>
+            <BodyShort size="small" style={{ color: 'var(--ax-text-neutral-subtle)' }}>
+                {lastVakt
+                    ? `Nye vakter fortsetter fra siste vakt, som slutter ${moment.unix(lastVakt.end_timestamp).format('dddd D. MMMM [kl.] HH:mm')}.`
+                    : 'Ingen eksisterende vakter i vaktlaget. Velg startdato for den første perioden.'}
+            </BodyShort>
+            <HGrid columns={{ xs: 1, sm: 2 }} gap="space-16">
+                <DatePicker {...startDatepickerProps}>
+                    <DatePicker.Input {...startInputProps} label="Fra" disabled={!!lastVakt} />
+                </DatePicker>
+                <VStack gap="space-6">
+                    <DatePicker {...endDatepickerProps}>
+                        <DatePicker.Input {...endInputProps} label="Til" />
+                    </DatePicker>
+                    <HStack gap="space-4">
+                        {[4, 8, 12].map((weeks) => (
+                            <Button
+                                key={weeks}
+                                size="xsmall"
+                                variant="secondary"
+                                data-color="neutral"
+                                type="button"
+                                onClick={() => setEndWeeks(weeks)}
+                            >
+                                +{weeks} uker
+                            </Button>
+                        ))}
+                    </HStack>
+                </VStack>
+                <Select label="Dag for vaktbytte" onChange={(e) => setRolloverDay(Number(e.target.value))} value={String(rolloverDay)}>
+                    <option value="0">Mandag</option>
+                    <option value="2">Onsdag</option>
+                </Select>
+                <Select label="Tid for vaktbytte" onChange={(e) => setRolloverTime(Number(e.target.value))} value={String(rolloverTime)}>
+                    <option value="0">00:00</option>
+                    <option value="7">07:00</option>
+                    <option value="8">08:00</option>
+                    <option value="12">12:00</option>
+                </Select>
+            </HGrid>
+        </Card>
+    )
+
+    const orderCard = (
+        <Card
+            title="Rekkefølge"
+            icon={<PersonGroupIcon />}
+            aside={
+                <HelpText title="Hvordan virker rekkefølgen?">
+                    Den som står øverst, får første vakt når nye perioder genereres. Dra og slipp radene for å endre rekkefølgen.
+                </HelpText>
+            }
+        >
+            {rotationApplied ? (
+                <Alert variant="info" size="small">
+                    <HStack justify="space-between" align="center" gap="space-8">
+                        <span>Rekkefølgen fortsetter rotasjonen fra de siste vaktene.</span>
+                        <Button size="xsmall" variant="tertiary" icon={<ArrowUndoIcon aria-hidden />} onClick={restoreSavedOrder}>
+                            Bruk lagret rekkefølge
+                        </Button>
+                    </HStack>
+                </Alert>
+            ) : null}
+            <DndContext sensors={sensors} collisionDetection={closestCenter} onDragEnd={handleDragEnd}>
+                <Table size="small">
+                    <Table.Header>
+                        <Table.Row>
+                            <Table.HeaderCell scope="col" style={{ width: 64 }}>
+                                #
+                            </Table.HeaderCell>
+                            <Table.HeaderCell scope="col">Navn</Table.HeaderCell>
+                            <Table.HeaderCell scope="col">Sist på vakt</Table.HeaderCell>
+                            <Table.HeaderCell scope="col">Rolle</Table.HeaderCell>
+                            <Table.HeaderCell scope="col" aria-label="Fjern" />
+                        </Table.Row>
+                    </Table.Header>
+                    <Table.Body>
+                        <SortableContext items={activeIds}>
+                            {orderedActive.map((member, idx) => (
+                                <PerioderOptions
+                                    member={member}
+                                    key={member.ressursnummer}
+                                    itemData={itemData}
+                                    setItemData={setItemData}
+                                    index={idx}
+                                    lastVakt={lastStartByUser.get(member.id.toUpperCase())}
+                                    color={colorFor(member.id)}
+                                />
+                            ))}
+                        </SortableContext>
+                    </Table.Body>
+                </Table>
+            </DndContext>
+            <HStack justify="end">
+                <SchedulePreview
+                    groupId={activeVaktlag}
+                    userIds={itemData
+                        .filter((member) => member.group_order_index !== INACTIVE_ORDER_INDEX)
+                        .sort((a, b) => a.group_order_index! - b.group_order_index!)
+                        .map((member) => member.id)}
+                    users={Object.fromEntries(itemData.map((member) => [member.id.toUpperCase(), member.name]))}
+                    startTimestamp={effectiveStart}
+                    endTimestamp={endTimestamp}
+                    rolloverDay={rolloverDay}
+                    rolloverTime={rolloverTime}
+                    disabled={response.length !== 0 || endTimestamp == 0}
+                    colorFor={colorFor}
+                    onConfirm={() => {
+                        createSchedule(
+                            itemData.filter((member) => member.group_order_index !== INACTIVE_ORDER_INDEX),
+                            activeVaktlag,
+                            setResponse,
+                            effectiveStart,
+                            endTimestamp,
+                            isMidlertidlig,
+                            rolloverDay,
+                            setResponseError,
+                            rolloverTime
+                        )
+                    }}
+                />
+            </HStack>
+        </Card>
+    )
+
+    const tempCard = (
+        <Card title="Midlertidige vakter" icon={<CalendarIcon />}>
+            <VStack gap="space-12">
+                {forms.map((form, index) => (
+                    <Box key={index} background="neutral-soft" borderRadius="8" padding="space-16">
+                        <VStack gap="space-12">
+                            <HStack justify="space-between" align="center">
+                                <Detail weight="semibold">Vakt {index + 1}</Detail>
+                            </HStack>
+                            <Select
+                                label="Vakthaver"
+                                defaultValue=""
+                                onChange={(e) => {
+                                    const newForms = [...forms]
+                                    const selectJson = JSON.parse(e.target.value)
+                                    newForms[index].name = selectJson.name
+                                    newForms[index].user_id = selectJson.user_id
+                                    newForms[index].group = activeVaktlag
+                                    setForms(newForms)
+                                }}
+                            >
+                                <option value="" disabled>
+                                    Velg vakthaver
+                                </option>
+                                {memberOptions(itemData)}
+                            </Select>
+                            <HStack gap="space-16" align="end" wrap>
+                                <DatePickeroo index={index} handleChildProps={handleChildProps} />
+                                <Select
+                                    label="Fra kl."
+                                    defaultValue={0}
+                                    onChange={(e) => {
+                                        const newForms = [...forms]
+                                        newForms[index].fromTime = Number(e.target.value) * 3600
+                                        setForms(newForms)
+                                    }}
+                                >
+                                    {HOURS.map((h) => (
+                                        <option key={h} value={h}>
+                                            {String(h).padStart(2, '0')}:00
+                                        </option>
+                                    ))}
+                                </Select>
+                                <Select
+                                    label="Til kl."
+                                    defaultValue={0}
+                                    onChange={(e) => {
+                                        const newForms = [...forms]
+                                        newForms[index].toTime = Number(e.target.value) * 3600
+                                        setForms(newForms)
+                                    }}
+                                >
+                                    {HOURS.map((h) => (
+                                        <option key={h} value={h}>
+                                            {String(h).padStart(2, '0')}:00
+                                        </option>
+                                    ))}
+                                </Select>
+                            </HStack>
+                        </VStack>
+                    </Box>
+                ))}
+                <div>
+                    <Button variant="secondary" size="small" icon={<PlusIcon aria-hidden />} onClick={handleAddForm}>
+                        Legg til vakt
+                    </Button>
+                </div>
+            </VStack>
+            {validForms.length > 0 && (
+                <Table size="small">
+                    <Table.Header>
+                        <Table.Row>
+                            <Table.HeaderCell scope="col">Navn</Table.HeaderCell>
+                            <Table.HeaderCell scope="col">Fra</Table.HeaderCell>
+                            <Table.HeaderCell scope="col">Til</Table.HeaderCell>
+                        </Table.Row>
+                    </Table.Header>
+                    <Table.Body>
+                        {validForms.map((form, i) => (
+                            <Table.Row key={i}>
+                                <Table.DataCell>{form.name}</Table.DataCell>
+                                <Table.DataCell>{moment.unix(form.fromDate + form.fromTime).format('DD.MM.YYYY [kl.] HH:mm')}</Table.DataCell>
+                                <Table.DataCell>{moment.unix(form.toDate + form.toTime).format('DD.MM.YYYY [kl.] HH:mm')}</Table.DataCell>
+                            </Table.Row>
+                        ))}
+                    </Table.Body>
+                </Table>
+            )}
+            <HStack justify="end">
+                <Button onClick={handleSubmit} disabled={validForms.length === 0}>
+                    Opprett {validForms.length > 0 ? validForms.length : ''} {validForms.length === 1 ? 'vakt' : 'vakter'}
+                </Button>
+            </HStack>
+        </Card>
+    )
+
+    return (
+        <VStack gap="space-16" style={{ width: '100%', marginBottom: 'var(--ax-space-32)' }}>
+            <Box background="raised" borderColor="neutral-subtle" borderWidth="1" borderRadius="12" padding="space-20">
+                <HStack justify="space-between" align="center" gap="space-16" wrap>
+                    <VStack gap="space-4">
+                        <HStack gap="space-12" align="center">
+                            <Heading level="1" size="large">
+                                Vaktperioder
+                            </Heading>
+                            {selectedGroup && (
+                                <Tag size="small" variant="moderate" data-color={isMidlertidlig ? 'meta-purple' : 'info'}>
+                                    {isMidlertidlig ? 'Midlertidig vaktlag' : 'Fast rotasjon'}
+                                </Tag>
+                            )}
+                        </HStack>
+                        <BodyShort style={{ color: 'var(--ax-text-neutral-subtle)' }}>Generer nye vaktperioder for vaktlaget ditt.</BodyShort>
+                    </VStack>
+                    {manageableGroups.length > 1 ? (
+                        manageableGroups.length <= 4 ? (
+                            <ToggleGroup size="small" value={activeVaktlag} onChange={(e) => setSelctedVaktlag(e)} aria-label="Vaktlag">
+                                {manageableGroups.map((group) => (
+                                    <ToggleGroup.Item key={group.id} value={group.id} label={group.name} />
                                 ))}
                             </ToggleGroup>
                         ) : (
-                            <b>{user.groups[0].name}</b>
-                        )}
+                            <Select label="Vaktlag" hideLabel size="small" value={activeVaktlag} onChange={(e) => setSelctedVaktlag(e.target.value)}>
+                                {manageableGroups.map((group) => (
+                                    <option key={group.id} value={group.id}>
+                                        {group.name}
+                                    </option>
+                                ))}
+                            </Select>
+                        )
+                    ) : (
+                        <Tag size="medium" variant="outline" data-color="neutral">
+                            {selectedGroup?.name}
+                        </Tag>
+                    )}
+                </HStack>
+            </Box>
+
+            <Tabs value={activeTab} onChange={setActiveTab}>
+                <Tabs.List>
+                    <Tabs.Tab value="opprett" label="Opprett vakter" />
+                    <Tabs.Tab value="administrer" label="Administrer vakter" />
+                </Tabs.List>
+
+                <Tabs.Panel value="opprett" style={{ paddingTop: 'var(--ax-space-16)' }}>
+                    {loading ? null : isMidlertidlig ? (
+                        <HGrid columns={{ xs: 1, lg: 'minmax(0, 2fr) minmax(0, 1fr)' }} gap="space-16" align="start">
+                            {tempCard}
+                            {recentCard}
+                        </HGrid>
+                    ) : (
+                        <HGrid columns={{ xs: 1, lg: 'minmax(0, 2fr) minmax(0, 1fr)' }} gap="space-16" align="start">
+                            <VStack gap="space-16">
+                                {periodCard}
+                                {orderCard}
+                            </VStack>
+                            {recentCard}
+                        </HGrid>
+                    )}
+                </Tabs.Panel>
+
+                <Tabs.Panel value="administrer" style={{ paddingTop: 'var(--ax-space-16)' }}>
+                    <div>
+                        <BulkDeleteSchedules
+                            key={activeVaktlag}
+                            groupId={activeVaktlag}
+                            schedules={recentFor === activeVaktlag ? recentVakter : []}
+                            colorFor={colorFor}
+                            nameFor={nameFor}
+                            onDeleted={() => setReloadKey((k) => k + 1)}
+                            onGenerate={() => setActiveTab('opprett')}
+                        />
                     </div>
-
-                    <Tabs value={activeTab} onChange={setActiveTab} style={{ marginTop: '2vh' }}>
-                        <Tabs.List>
-                            <Tabs.Tab value="opprett" label="Opprett vakter" />
-                            <Tabs.Tab value="administrer" label="Administrer vakter" />
-                        </Tabs.List>
-
-                        <Tabs.Panel value="opprett" style={{ marginTop: '2vh' }}>
-                            {isMidlertidlig ? (
-                                <>
-                                    <div style={{ margin: 'auto', gap: '100px' }}>
-                                        {forms.map((form, index) => (
-                                            <div key={index}>
-                                                <Select
-                                                    label="vakthaver"
-                                                    onChange={(e) => {
-                                                        const newForms = [...forms]
-                                                        const selectJson = JSON.parse(e.target.value)
-                                                        newForms[index].name = selectJson.name
-                                                        newForms[index].user_id = selectJson.user_id
-                                                        // TODO må endres dersom man kan være vaktsjef for flere vaktlag...
-                                                        newForms[index].group = selectedVaktlag
-                                                        setForms(newForms)
-                                                    }}
-                                                >
-                                                    <option disabled selected>
-                                                        Velg Vakthaver
-                                                    </option>
-                                                    {mapMembersMidlertidig(itemData)}
-                                                </Select>
-                                                <div
-                                                    style={{
-                                                        display: 'flex',
-                                                        justifyContent: 'center',
-                                                        marginTop: '5px',
-                                                    }}
-                                                >
-                                                    <div>
-                                                        <DatePickeroo key={index} index={index} handleChildProps={handleChildProps} />
-                                                    </div>
-                                                    <div
-                                                        style={{
-                                                            display: 'grid',
-                                                            marginLeft: '10px',
-                                                        }}
-                                                    >
-                                                        <Select
-                                                            label="Klokken"
-                                                            defaultValue={0}
-                                                            onChange={(e) => {
-                                                                const newForms = [...forms]
-                                                                newForms[index].fromTime = Number(e.target.value) * 3600
-                                                                setForms(newForms)
-                                                            }}
-                                                        >
-                                                            <option value={0}>00:00</option>
-                                                            <option value={1}>01:00</option>
-                                                            <option value={2}>02:00</option>
-                                                            <option value={3}>03:00</option>
-                                                            <option value={4}>04:00</option>
-                                                            <option value={5}>05:00</option>
-                                                            <option value={6}>06:00</option>
-                                                            <option value={7}>07:00</option>
-                                                            <option value={8}>08:00</option>
-                                                            <option value={9}>09:00</option>
-                                                            <option value={10}>10:00</option>
-                                                            <option value={11}>11:00</option>
-                                                            <option value={12}>12:00</option>
-                                                            <option value={13}>13:00</option>
-                                                            <option value={14}>14:00</option>
-                                                            <option value={15}>15:00</option>
-                                                            <option value={16}>16:00</option>
-                                                            <option value={17}>17:00</option>
-                                                            <option value={18}>18:00</option>
-                                                            <option value={19}>19:00</option>
-                                                            <option value={20}>20:00</option>
-                                                            <option value={21}>21:00</option>
-                                                            <option value={22}>22:00</option>
-                                                            <option value={23}>23:00</option>
-                                                        </Select>
-                                                        <Select
-                                                            label="Klokken"
-                                                            defaultValue={0}
-                                                            onChange={(e) => {
-                                                                const newForms = [...forms]
-                                                                newForms[index].toTime = Number(e.target.value) * 3600
-                                                                setForms(newForms)
-                                                            }}
-                                                        >
-                                                            <option value={0}>00:00</option>
-                                                            <option value={1}>01:00</option>
-                                                            <option value={2}>02:00</option>
-                                                            <option value={3}>03:00</option>
-                                                            <option value={4}>04:00</option>
-                                                            <option value={5}>05:00</option>
-                                                            <option value={6}>06:00</option>
-                                                            <option value={7}>07:00</option>
-                                                            <option value={8}>08:00</option>
-                                                            <option value={9}>09:00</option>
-                                                            <option value={10}>10:00</option>
-                                                            <option value={11}>11:00</option>
-                                                            <option value={12}>12:00</option>
-                                                            <option value={13}>13:00</option>
-                                                            <option value={14}>14:00</option>
-                                                            <option value={15}>15:00</option>
-                                                            <option value={16}>16:00</option>
-                                                            <option value={17}>17:00</option>
-                                                            <option value={18}>18:00</option>
-                                                            <option value={19}>19:00</option>
-                                                            <option value={20}>20:00</option>
-                                                            <option value={21}>21:00</option>
-                                                            <option value={22}>22:00</option>
-                                                            <option value={23}>23:00</option>
-                                                        </Select>
-                                                    </div>
-                                                </div>
-                                                {index + 1 === forms.length ? (
-                                                    <div style={{ marginTop: '10px' }}>
-                                                        <Button onClick={handleAddForm}>Legg til Vakt</Button>{' '}
-                                                    </div>
-                                                ) : (
-                                                    <></>
-                                                )}
-                                                <br />
-                                                <hr />
-                                            </div>
-                                        ))}
-                                    </div>
-                                    <Table>
-                                        <Table.Header>
-                                            <Table.Row>
-                                                <Table.HeaderCell scope="col">Navn</Table.HeaderCell>
-                                                <Table.HeaderCell scope="col">Fra</Table.HeaderCell>
-                                                <Table.HeaderCell scope="col">Til</Table.HeaderCell>
-                                            </Table.Row>
-                                        </Table.Header>
-                                        <Table.Body>{forms ? mapForms(forms) : <Table.Row></Table.Row>}</Table.Body>
-                                    </Table>
-                                    <Button onClick={handleSubmit}>Opprett vakter</Button>
-                                </>
-                            ) : (
-                                <>
-                                    {lastVakt && lastVakt.end_timestamp ? (
-                                        <div style={{ display: 'grid', justifyContent: 'center', alignItems: 'center' }}>
-                                            <div>
-                                                <h3>Generer nye vaktperioder fra {moment.unix(lastVakt.end_timestamp).format('DD.MM.YYYY HH:mm')}</h3>
-                                            </div>
-                                            <div
-                                                style={{
-                                                    display: 'flex',
-                                                    gap: '40px',
-                                                    marginTop: '15px',
-                                                }}
-                                            >
-                                                <DatePicker {...startDatepickerProps}>
-                                                    <DatePicker.Input {...startInputProps} label="Fra" disabled />
-                                                </DatePicker>
-                                                <Select
-                                                    label="Angi dag for vaktbytte:"
-                                                    onChange={(e) => setRolloverDay(Number(e.target.value))}
-                                                    defaultValue="2"
-                                                >
-                                                    <option value="0">Mandag</option>
-                                                    <option value="2">Onsdag</option>
-                                                </Select>
-                                                <Select
-                                                    label="Angi tid for vaktbytte:"
-                                                    onChange={(e) => setRolloverTime(Number(e.target.value))}
-                                                    defaultValue="12"
-                                                >
-                                                    <option value="0">00:00</option>
-                                                    <option value="7">07:00</option>
-                                                    <option value="8">08:00</option>
-                                                    <option value="12">12:00</option>
-                                                </Select>
-                                                <DatePicker {...endDatepickerProps}>
-                                                    <DatePicker.Input {...endInputProps} label="Til" />
-                                                </DatePicker>
-                                            </div>
-                                        </div>
-                                    ) : (
-                                        <div style={{ display: 'grid', justifyContent: 'center', alignItems: 'center' }}>
-                                            <div>
-                                                <h3>Ingen eksisterende vakter funnet, opprett ny vaktperiode</h3>
-                                            </div>
-                                            <div
-                                                style={{
-                                                    display: 'flex',
-                                                    gap: '40px',
-                                                    marginTop: '15px',
-                                                }}
-                                            >
-                                                <DatePicker {...startDatepickerProps}>
-                                                    <DatePicker.Input {...startInputProps} label="Fra" />
-                                                </DatePicker>
-                                                <Select
-                                                    label="Angi dag for vaktbytte:"
-                                                    onChange={(e) => setRolloverDay(Number(e.target.value))}
-                                                    defaultValue="2"
-                                                >
-                                                    <option value="0">Mandag</option>
-                                                    <option value="2">Onsdag</option>
-                                                </Select>
-                                                <Select
-                                                    label="Angi tid for vaktbytte:"
-                                                    onChange={(e) => setRolloverTime(Number(e.target.value))}
-                                                    defaultValue="12"
-                                                >
-                                                    <option value="0">00:00</option>
-                                                    <option value="7">07:00</option>
-                                                    <option value="8">08:00</option>
-                                                    <option value="12">12:00</option>
-                                                </Select>
-                                                <DatePicker {...endDatepickerProps}>
-                                                    <DatePicker.Input {...endInputProps} label="Til" />
-                                                </DatePicker>
-                                            </div>
-                                        </div>
-                                    )}
-                                    <DndContext sensors={sensors} collisionDetection={closestCenter} onDragEnd={handleDragEnd}>
-                                        <Table
-                                            style={{
-                                                minWidth: '650px',
-                                                maxWidth: '60vw',
-                                                backgroundColor: isDarkMode ? '#1a1a1a' : 'white',
-                                                marginTop: '2vh',
-                                                marginBottom: '3vh',
-                                            }}
-                                        >
-                                            <Table.Header>
-                                                <Table.Row>
-                                                    <Table.HeaderCell scope="col">
-                                                        <div
-                                                            style={{
-                                                                display: 'flex',
-                                                                alignItems: 'space-around',
-                                                            }}
-                                                        >
-                                                            ID
-                                                            <HelpText
-                                                                title="Hva brukes ID til?"
-                                                                style={{
-                                                                    marginLeft: '10px',
-                                                                }}
-                                                            >
-                                                                <b>Id:</b> Brukes for å bestemme hvilken rekkefølge vakthaverne skal gå vakt. Den som
-                                                                står øverst vil få første vakt når nye perioder genereres.
-                                                                <br />
-                                                                <br />
-                                                                <b>Tips:</b> Du kan endre rekkefølgen ved å dra og slippe radene i tabellen.
-                                                            </HelpText>
-                                                        </div>
-                                                    </Table.HeaderCell>
-                                                    <Table.HeaderCell scope="col">Ident</Table.HeaderCell>
-                                                    <Table.HeaderCell scope="col">Navn</Table.HeaderCell>
-                                                    <Table.HeaderCell scope="col">Rolle</Table.HeaderCell>
-                                                    <Table.HeaderCell scope="col">
-                                                        <div
-                                                            style={{
-                                                                display: 'flex',
-                                                                alignItems: 'space-around',
-                                                            }}
-                                                        >
-                                                            {/* Fjern header */}
-                                                            Fjern
-                                                        </div>
-                                                    </Table.HeaderCell>
-                                                </Table.Row>
-                                            </Table.Header>
-                                            <Table.Body>
-                                                <SortableContext items={activeIds}>
-                                                    {itemData
-                                                        .filter((user: User) => user.group_order_index !== 100)
-                                                        .filter(
-                                                            (user: User) =>
-                                                                !user.roles.some((role) => role.id === '0d20adfe-2eae-446a-ae1c-3502d7ff33c4')
-                                                        )
-                                                        .sort((a, b) => a.group_order_index! - b.group_order_index!)
-                                                        .map((user, idx) => (
-                                                            <PerioderOptions
-                                                                member={user}
-                                                                key={user.ressursnummer}
-                                                                itemData={itemData}
-                                                                setItemData={setItemData}
-                                                                index={idx}
-                                                            />
-                                                        ))}
-                                                </SortableContext>
-                                            </Table.Body>
-                                        </Table>
-                                    </DndContext>
-                                    <SchedulePreview
-                                        groupId={selectedVaktlag}
-                                        userIds={itemData
-                                            .filter((user: User) => user.group_order_index !== 100)
-                                            .sort((a: User, b: User) => a.group_order_index! - b.group_order_index!)
-                                            .map((user: User) => user.id)}
-                                        users={Object.fromEntries(
-                                            itemData.map((user: User) => [user.id.toUpperCase(), user.name])
-                                        )}
-                                        startTimestamp={startTimestamp || (selectedDay ? selectedDay.getTime() / 1000 : 0)}
-                                        endTimestamp={endTimestamp}
-                                        rolloverDay={rolloverDay}
-                                        rolloverTime={rolloverTime}
-                                        disabled={response.length !== 0 || endTimestamp == 0}
-                                        onConfirm={() => {
-                                            createSchedule(
-                                                itemData.filter((user: User) => user.group_order_index !== 100),
-                                                selectedVaktlag,
-                                                setResponse,
-                                                startTimestamp || (selectedDay ? selectedDay.getTime() / 1000 : 0),
-                                                endTimestamp,
-                                                isMidlertidlig,
-                                                rolloverDay,
-                                                setResponseError,
-                                                rolloverTime
-                                            )
-                                        }}
-                                    />
-                                </>
-                            )}
-                        </Tabs.Panel>
-
-                        <Tabs.Panel value="administrer" style={{ marginTop: '2vh' }}>
-                            <div style={{ maxWidth: '800px' }}>
-                                <BulkDeleteSchedules
-                                    groupId={selectedVaktlag}
-                                    onDeleted={() => {
-                                        setResponse([])
-                                    }}
-                                />
-                            </div>
-                        </Tabs.Panel>
-                    </Tabs>
-                </div>
-            )}
-        </>
+                </Tabs.Panel>
+            </Tabs>
+        </VStack>
     )
 }
 
