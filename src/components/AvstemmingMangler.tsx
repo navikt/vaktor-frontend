@@ -8,11 +8,16 @@ import {
     Button,
     Modal,
     Alert,
-    ExpansionCard,
-    GuidePanel,
     UNSAFE_Combobox,
+    Box,
+    BodyShort,
+    Detail,
+    Heading,
+    HGrid,
+    HStack,
+    VStack,
 } from '@navikt/ds-react'
-import { FunnelIcon } from '@navikt/aksel-icons'
+import { FileCodeIcon, FileExportIcon, FunnelIcon } from '@navikt/aksel-icons'
 import { Dispatch, useEffect, useState } from 'react'
 import { Schedules } from '../types/types'
 import { mapVakter } from './utils/mapVakter'
@@ -176,13 +181,14 @@ const AvstemmingMangler = () => {
     }
 
     // Hent forhåndsvisning av diff-fila (les-only, ingen opplasting) og åpne modal.
-    const openGenerateModal = async () => {
+    const openGenerateModal = async (type: number) => {
+        setFileType(type)
         setResponseError('')
         setOpenState(true)
 
         // Forhåndsvisning gjelder kun diff-fil (fileType 2). Ordinær kjøring
         // har ingen preview-endepunkt, så da viser vi bare bekreftelse.
-        if (fileType !== 2) {
+        if (type !== 2) {
             setDiffPreview(null)
             setPreviewError(null)
             return
@@ -393,68 +399,67 @@ const AvstemmingMangler = () => {
         setLimit300(false)
     }
 
+    const formatAmount = (n: number) => n.toLocaleString('no-NO', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
+    const stats: Array<{ label: string; value: string; title?: string; color?: string }> = [
+        { label: 'Total kostnad', value: `${formatAmount(totalCost)} kr` },
+        {
+            label: 'Diff til fil',
+            value: `${formatAmount(totalCostDiff)} kr`,
+            title: 'Sum diff for vakter som havner i diff-fila (status 7). Samme tall som forhåndsvisningen.',
+            color: totalCostDiff < 0 ? 'var(--ax-text-danger)' : undefined,
+        },
+        { label: 'Antall vakter', value: displayedVakter.length.toLocaleString('no-NO') },
+    ]
+
     return (
         <>
-            <div style={{ display: 'grid', gridTemplateColumns: 'auto 1fr auto', gap: '20px', marginBottom: '20px', alignItems: 'start' }}>
-                <GuidePanel style={{ height: 'fit-content', maxWidth: '400px' }}>
-                    <p>Sjekk vaktperioder som mangler utbetaling og generer PR28-fil for innsending til ØT.</p>
-                </GuidePanel>
+            <Box
+                background="raised"
+                borderColor="neutral-subtle"
+                borderWidth="1"
+                borderRadius="12"
+                padding="space-20"
+                style={{ marginBottom: 'var(--ax-space-16)' }}
+            >
+                <HStack justify="space-between" align="start" gap="space-16" wrap>
+                    <VStack gap="space-4" style={{ maxWidth: '520px' }}>
+                        <Heading level="1" size="medium">
+                            Avstemming – mangler utbetaling
+                        </Heading>
+                        <BodyShort style={{ color: 'var(--ax-text-neutral-subtle)' }}>
+                            Sjekk vaktperioder som mangler utbetaling, og generer PR28-fil for innsending til ØT.
+                        </BodyShort>
+                    </VStack>
+                    <HStack gap="space-8" wrap>
+                        <Button
+                            icon={<FileExportIcon aria-hidden />}
+                            disabled={isLoading || displayedVakter.length === 0}
+                            onClick={() => openGenerateModal(1)}
+                        >
+                            Generer PR28-fil
+                        </Button>
+                        <Button
+                            variant="secondary"
+                            icon={<FileCodeIcon aria-hidden />}
+                            disabled={isLoading || displayedVakter.length === 0}
+                            onClick={() => openGenerateModal(2)}
+                        >
+                            Forhåndsvis diff-fil
+                        </Button>
+                    </HStack>
+                </HStack>
 
-                <div
-                    style={{
-                        display: 'grid',
-                        gap: '8px',
-                        padding: '15px',
-                        backgroundColor: isDarkMode ? '#2a2a2a' : '#f8f9fa',
-                        borderRadius: '4px',
-                        minWidth: '220px',
-                        justifySelf: 'center',
-                    }}
-                >
-                    <div style={{ fontSize: '0.9em', fontWeight: 'bold', marginBottom: '5px' }}>Oppsummering</div>
-                    <div>
-                        <b>Total kostnad: {totalCost.toLocaleString('no-NO', { minimumFractionDigits: 2 })}</b>
-                    </div>
-                    <div title="Sum diff for vakter som havner i diff-fila (status 7). Samme tall som forhåndsvisningen.">
-                        <b>Diff (til fil): {totalCostDiff.toLocaleString('no-NO', { minimumFractionDigits: 2 })}</b>
-                    </div>
-                    <div>
-                        <b>Antall vakter: {displayedVakter.length}</b>
-                    </div>
-                </div>
-
-                <div style={{ width: '280px' }}>
-                    <ExpansionCard aria-label="generer-pr28-fil" size="small">
-                        <ExpansionCard.Header>
-                            <ExpansionCard.Title>Generer pr28-fil</ExpansionCard.Title>
-                        </ExpansionCard.Header>
-                        <ExpansionCard.Content>
-                            <div style={{ display: 'grid', justifyContent: 'center', gap: '10px' }}>
-                                <div style={{ maxWidth: '210px', marginLeft: '30px' }}>
-                                    <Select label="Velg type fil" onChange={(e) => setFileType(Number(e.target.value))}>
-                                        <option value="">Gjør et valg</option>
-                                        <option value={1}>Ordinær kjøring</option>
-                                        <option value={2}>Diff-fil</option>
-                                    </Select>
-                                </div>
-
-                                <Button
-                                    onClick={openGenerateModal}
-                                    style={{
-                                        maxWidth: '210px',
-                                        marginLeft: '30px',
-                                        marginTop: '5px',
-                                        marginBottom: '5px',
-                                    }}
-                                    disabled={isLoading || !fileType || displayedVakter.length === 0}
-                                >
-                                    {fileType === 2 ? 'Forhåndsvis diff' : 'Generer pr28-fil'}
-                                </Button>
-                            </div>
-                        </ExpansionCard.Content>
-                    </ExpansionCard>
-                </div>
-            </div>
+                <HGrid columns={{ xs: 1, sm: 3 }} gap="space-12" style={{ marginTop: 'var(--ax-space-20)' }}>
+                    {stats.map((s) => (
+                        <Box key={s.label} background="neutral-soft" borderRadius="8" padding="space-16" title={s.title}>
+                            <Detail style={{ color: 'var(--ax-text-neutral-subtle)' }}>{s.label}</Detail>
+                            <Heading level="2" size="small" style={{ color: s.color, fontVariantNumeric: 'tabular-nums' }}>
+                                {s.value}
+                            </Heading>
+                        </Box>
+                    ))}
+                </HGrid>
+            </Box>
 
             <Modal
                 open={openState}
@@ -609,10 +614,10 @@ const AvstemmingMangler = () => {
             {/* Filter section */}
             <div
                 style={{
-                    padding: '12px 16px',
-                    backgroundColor: isDarkMode ? '#1f1f1f' : '#fff',
-                    border: isDarkMode ? '1px solid #333' : '1px solid #e0e0e0',
-                    borderRadius: '6px',
+                    padding: 'var(--ax-space-12) var(--ax-space-16)',
+                    backgroundColor: 'var(--ax-bg-raised)',
+                    border: '1px solid var(--ax-border-neutral-subtle)',
+                    borderRadius: 'var(--ax-radius-12)',
                     marginBottom: '16px',
                 }}
             >
@@ -677,7 +682,7 @@ const AvstemmingMangler = () => {
                             alignItems: 'flex-end',
                             marginTop: '12px',
                             paddingTop: '12px',
-                            borderTop: isDarkMode ? '1px solid #333' : '1px solid #e0e0e0',
+                            borderTop: '1px solid var(--ax-border-neutral-subtle)',
                         }}
                     >
                         <div style={{ width: '180px' }}>
