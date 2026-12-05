@@ -85,7 +85,7 @@ const BulkDeleteSchedules = ({ groupId, schedules, colorFor, nameFor, onDeleted,
     const [loading, setLoading] = useState(false)
     const [deleting, setDeleting] = useState(false)
     const [error, setError] = useState('')
-    const [deleted, setDeleted] = useState<{ count: number; from: number } | null>(null)
+    const [deleted, setDeleted] = useState<{ count: number } | null>(null)
 
     const [manualStart, setManualStart] = useState<Date | undefined>()
     const [manualEnd, setManualEnd] = useState<Date | undefined>()
@@ -143,11 +143,7 @@ const BulkDeleteSchedules = ({ groupId, schedules, colorFor, nameFor, onDeleted,
                 return
             }
             const data = await response.json()
-            const firstDeleted = previewData?.can_delete
-                .map((p) => planned.find((s) => s.id === p.id)?.start_timestamp)
-                .filter((t): t is number => !!t)
-                .sort((a, b) => a - b)[0]
-            setDeleted({ count: data.deleted_count ?? previewData?.can_delete_count ?? 0, from: firstDeleted ?? start })
+            setDeleted({ count: data.deleted_count ?? previewData?.can_delete_count ?? 0 })
             setConfirmedRange(null)
             setOpen(false)
             reset()
@@ -176,7 +172,7 @@ const BulkDeleteSchedules = ({ groupId, schedules, colorFor, nameFor, onDeleted,
                         </span>
                         <div>
                             <Button size="small" variant="secondary" icon={<ArrowRightIcon aria-hidden />} iconPosition="right" onClick={onGenerate}>
-                                Generer nye vakter fra {moment.unix(deleted.from).format('ddd D. MMM')}
+                                Gå til «Opprett vakter»
                             </Button>
                         </div>
                     </VStack>
@@ -322,7 +318,7 @@ const BulkDeleteSchedules = ({ groupId, schedules, colorFor, nameFor, onDeleted,
                                         setDeleted(null)
                                         setManual({
                                             start: Math.floor(manualStart.getTime() / 1000),
-                                            end: Math.floor(manualEnd.getTime() / 1000) + 86400,
+                                            end: moment(manualEnd).add(1, 'day').startOf('day').unix(),
                                         })
                                     }}
                                 >

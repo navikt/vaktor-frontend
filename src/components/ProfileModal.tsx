@@ -1,15 +1,12 @@
 import { BodyShort, Detail, HStack, Modal, Tag, VStack } from '@navikt/ds-react'
 import { Chat2Icon, PersonCircleIcon, PersonGroupIcon, TasklistIcon } from '@navikt/aksel-icons'
 import { useAuth } from '../context/AuthContext'
-import { EditableText, InfoRow, updateUser } from './utils/ProfileFields'
+import { EditableText, InfoRow, useSerializedUserSave } from './utils/ProfileFields'
 
 const ProfileModal = ({ onClose }: { onClose: () => void }) => {
     const { user, refreshUser } = useAuth()
 
-    const saveField = (field: 'contact_info' | 'description') => async (value: string) => {
-        await updateUser({ ...user, [field]: value })
-        await refreshUser()
-    }
+    const { save: saveField, saving } = useSerializedUserSave(user, refreshUser)
 
     const groups = Array.from(
         new Set([...(user.groups ?? []).map((g) => g.name), ...(user.group_roles ?? []).map((gr) => gr.group_name)].filter(Boolean))
@@ -47,10 +44,22 @@ const ProfileModal = ({ onClose }: { onClose: () => void }) => {
                         </InfoRow>
                     )}
                     <InfoRow icon={<Chat2Icon />} label="Kontaktinfo">
-                        <EditableText label="Kontaktinfo" value={user.contact_info ?? ''} editable onSave={saveField('contact_info')} />
+                        <EditableText
+                            label="Kontaktinfo"
+                            value={user.contact_info ?? ''}
+                            editable
+                            onSave={saveField('contact_info')}
+                            disabled={saving}
+                        />
                     </InfoRow>
                     <InfoRow icon={<TasklistIcon />} label="Beskrivelse">
-                        <EditableText label="Beskrivelse" value={user.description ?? ''} editable onSave={saveField('description')} />
+                        <EditableText
+                            label="Beskrivelse"
+                            value={user.description ?? ''}
+                            editable
+                            onSave={saveField('description')}
+                            disabled={saving}
+                        />
                     </InfoRow>
                     <Detail style={{ color: 'var(--ax-text-neutral-subtle)' }}>
                         Kontaktinfo og beskrivelse vises for andre når de åpner vaktene dine i tidslinja.

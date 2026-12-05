@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import moment from 'moment'
 import {
     Alert,
@@ -250,17 +250,33 @@ function VaktorTimeline() {
     const [selectedGroup, setSelectedGroup] = useState<Vaktlag | null>(null)
     const [selectedBar, setSelectedBar] = useState<{ bar: Bar; color: string } | null>(null)
     const [hovered, setHovered] = useState<{ bar: Bar; color: string; rect: DOMRect } | null>(null)
+    const hideTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
+    const cancelHide = () => {
+        if (hideTimer.current) clearTimeout(hideTimer.current)
+        hideTimer.current = null
+    }
+    const scheduleHide = (key?: string) => {
+        cancelHide()
+        hideTimer.current = setTimeout(() => setHovered((h) => (!key || h?.bar.key === key ? null : h)), 150)
+    }
 
     useEffect(() => {
         if (!hovered) return
         const clear = () => setHovered(null)
+        const onKey = (e: KeyboardEvent) => {
+            if (e.key === 'Escape') setHovered(null)
+        }
         window.addEventListener('scroll', clear, true)
         window.addEventListener('resize', clear)
+        window.addEventListener('keydown', onKey)
         return () => {
             window.removeEventListener('scroll', clear, true)
             window.removeEventListener('resize', clear)
+            window.removeEventListener('keydown', onKey)
         }
     }, [hovered])
+
+    useEffect(() => () => cancelHide(), [])
 
     useEffect(() => {
         const timer = setInterval(() => setNow(Date.now()), 60_000)
@@ -398,8 +414,11 @@ function VaktorTimeline() {
         const radius = 'var(--ax-radius-8)'
         const isHovered = hovered?.bar.key === bar.key
         const samePerson = !!hovered && !isHovered && hovered.bar.schedule.user_id === bar.schedule.user_id
-        const showHover = (target: HTMLElement) => setHovered({ bar, color, rect: target.getBoundingClientRect() })
-        const hideHover = () => setHovered((h) => (h?.bar.key === bar.key ? null : h))
+        const showHover = (target: HTMLElement) => {
+            cancelHide()
+            setHovered({ bar, color, rect: target.getBoundingClientRect() })
+        }
+        const hideHover = () => scheduleHide(bar.key)
 
         return (
             <button
@@ -408,6 +427,7 @@ function VaktorTimeline() {
                 className="timeline-bar"
                 aria-label={`${name}${isMine ? ' (deg)' : ''}, ${formatShiftTime(bar.start)} til ${formatShiftTime(bar.end)}. Vis detaljer`}
                 onClick={() => {
+                    cancelHide()
                     setHovered(null)
                     setSelectedBar({ bar, color })
                 }}
@@ -822,6 +842,8 @@ function VaktorTimeline() {
                     end={hovered.bar.end}
                     color={hovered.color}
                     anchor={hovered.rect}
+                    onMouseEnter={cancelHide}
+                    onMouseLeave={() => scheduleHide()}
                 />
             )}
         </div>

@@ -4,7 +4,7 @@ import { Alert, BodyShort, Box, Button, CopyButton, Detail, Heading, HStack, Lin
 import { Chat2Icon, PhoneIcon, ScissorsIcon, TasklistIcon } from '@navikt/aksel-icons'
 import { Schedules, User } from '../types/types'
 import { useAuth } from '../context/AuthContext'
-import { EditableText, InfoRow, updateUser } from './utils/ProfileFields'
+import { EditableText, InfoRow, useSerializedUserSave } from './utils/ProfileFields'
 import { hasAnyRole } from '../utils/roles'
 import { formatShiftTime, KIND_COLOR, KIND_LABEL, shiftDuration, ShiftKind, shiftStatus } from './utils/TimelineHoverCard'
 
@@ -21,7 +21,8 @@ type Props = {
 
 const ItemDetailsModal = ({ onClose, schedule, name, kind, start, end, color, canEdit }: Props) => {
     const { user, refreshUser } = useAuth()
-    const [person, setPerson] = useState<User>(schedule.user)
+    const isOwn = !!user.id && schedule.user.id?.toUpperCase() === user.id.toUpperCase()
+    const [person, setPerson] = useState<User>(isOwn ? user : schedule.user)
     const [splitting, setSplitting] = useState(false)
     const [splitError, setSplitError] = useState<string | null>(null)
     const status = shiftStatus(start, end)
@@ -29,12 +30,10 @@ const ItemDetailsModal = ({ onClose, schedule, name, kind, start, end, color, ca
     const startWeek = moment(start * 1000).isoWeek()
     const endWeek = moment(end * 1000).isoWeek()
 
-    const saveField = (field: 'contact_info' | 'description') => async (value: string) => {
-        const updated = { ...person, [field]: value }
-        await updateUser(updated)
+    const { save: saveField, saving } = useSerializedUserSave(person, async (updated) => {
         setPerson(updated)
-        if (updated.id?.toUpperCase() === user.id?.toUpperCase()) refreshUser()
-    }
+        if (isOwn) await refreshUser()
+    })
 
     const splitSchedule = async () => {
         setSplitting(true)
@@ -63,7 +62,7 @@ const ItemDetailsModal = ({ onClose, schedule, name, kind, start, end, color, ca
                                 <Tag size="xsmall" variant="moderate" data-color={status.color}>
                                     {status.label}
                                 </Tag>
-                                {person.id?.toUpperCase() === user.id?.toUpperCase() && (
+                                {isOwn && (
                                     <Tag size="xsmall" variant="strong" data-color="accent">
                                         Din vakt
                                     </Tag>
@@ -110,10 +109,17 @@ const ItemDetailsModal = ({ onClose, schedule, name, kind, start, end, color, ca
                                 value={person.contact_info ?? ''}
                                 editable={canEdit}
                                 onSave={saveField('contact_info')}
+                                disabled={saving}
                             />
                         </InfoRow>
                         <InfoRow icon={<TasklistIcon />} label="Beskrivelse">
-                            <EditableText label="Beskrivelse" value={person.description ?? ''} editable={canEdit} onSave={saveField('description')} />
+                            <EditableText
+                                label="Beskrivelse"
+                                value={person.description ?? ''}
+                                editable={canEdit}
+                                onSave={saveField('description')}
+                                disabled={saving}
+                            />
                         </InfoRow>
                     </VStack>
 

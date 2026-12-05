@@ -40,11 +40,13 @@ type HoverProps = {
     end: number
     color: string
     anchor: DOMRect
+    onMouseEnter?: () => void
+    onMouseLeave?: () => void
 }
 
 const CARD_WIDTH = 280
 
-const TimelineHoverCard = ({ name, isMine, groupName, kind, start, end, color, anchor }: HoverProps) => {
+const TimelineHoverCard = ({ name, isMine, groupName, kind, start, end, color, anchor, onMouseEnter, onMouseLeave }: HoverProps) => {
     const status = shiftStatus(start, end)
     const viewportWidth = typeof window === 'undefined' ? 1200 : window.innerWidth
     const visibleLeft = Math.max(anchor.left, 8)
@@ -58,6 +60,8 @@ const TimelineHoverCard = ({ name, isMine, groupName, kind, start, end, color, a
         <div
             role="presentation"
             className="timeline-hover-card"
+            onMouseEnter={onMouseEnter}
+            onMouseLeave={onMouseLeave}
             style={{
                 position: 'fixed',
                 left,
@@ -65,7 +69,6 @@ const TimelineHoverCard = ({ name, isMine, groupName, kind, start, end, color, a
                 width: CARD_WIDTH,
                 transform: above ? 'translateY(-100%)' : undefined,
                 zIndex: 1000,
-                pointerEvents: 'none',
                 background: 'var(--ax-bg-raised)',
                 border: '1px solid var(--ax-border-neutral-subtle)',
                 borderTop: `4px solid ${color}`,

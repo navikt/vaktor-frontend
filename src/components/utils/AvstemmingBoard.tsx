@@ -93,7 +93,7 @@ const AvstemmingBoard = ({
 }: Props) => {
     const [selectedId, setSelectedId] = useState<string | null>(null)
     const [tab, setTab] = useState<PanelTab>('oversikt')
-    const [toggled, setToggled] = useState<Set<string>>(new Set())
+    const [expanded, setExpanded] = useState<Map<string, boolean>>(new Map())
 
     const { derived, groupName, links } = useMemo(() => {
         const others = relationSchedules ?? vaktliste
@@ -171,13 +171,7 @@ const AvstemmingBoard = ({
             },
         }
 
-    const toggleGroup = (key: string) =>
-        setToggled((prev) => {
-            const next = new Set(prev)
-            if (next.has(key)) next.delete(key)
-            else next.add(key)
-            return next
-        })
+    const toggleGroup = (key: string, isOpen: boolean) => setExpanded((prev) => new Map(prev).set(key, !isOpen))
 
     let rowNumber = 0
 
@@ -191,7 +185,7 @@ const AvstemmingBoard = ({
                 )}
                 {groups.map(({ key, schedules }) => {
                     const muted = isMutedGroup?.(key, schedules) ?? false
-                    const isOpen = muted ? toggled.has(key) : !toggled.has(key)
+                    const isOpen = expanded.get(key) ?? !muted
                     const koststeder = Array.from(new Set(schedules.map((s) => getCostSummary(s).koststed).filter(Boolean))) as string[]
                     const sum = schedules.reduce((acc, s) => acc + (getCostSummary(s).total ?? 0), 0)
                     const withChanges = schedules.filter((s) => derived.get(s.id)?.model.hasChanges).length
@@ -229,7 +223,7 @@ const AvstemmingBoard = ({
                                         data-color="neutral"
                                         aria-expanded={isOpen}
                                         icon={isOpen ? <ChevronDownIcon aria-hidden /> : <ChevronRightIcon aria-hidden />}
-                                        onClick={() => toggleGroup(key)}
+                                        onClick={() => toggleGroup(key, isOpen)}
                                         style={{ minWidth: 0 }}
                                     >
                                         <Heading

@@ -26,8 +26,10 @@ export const AuthProvider = ({ children }: Props) => {
 
     const fetchUser = async () => {
         return fetch(`/api/get_me`)
-            .then((res) => res.json())
-            .then((userJson) => setUser(userJson))
+            .then((res) => (res.ok ? res.json() : null))
+            .then((userJson) => {
+                if (userJson) setUser(userJson)
+            })
     }
 
     useEffect(() => {

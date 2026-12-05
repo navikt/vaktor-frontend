@@ -245,16 +245,15 @@ const DineVakter = () => {
 
     const run = async (action: 'confirm_schedule' | 'disprove_schedule', ids: string[]) => {
         setBusy(true)
-        try {
-            await Promise.all(ids.map((id) => callSchedule(action, id)))
-        } catch (error) {
-            setErrorMessage(
-                `${action === 'confirm_schedule' ? 'Godkjenning' : 'Avgodkjenning'} feilet: ${error instanceof Error ? error.message : 'ukjent feil'}`
-            )
-        } finally {
-            setBusy(false)
-            setReloadKey((k) => k + 1)
+        const results = await Promise.allSettled(ids.map((id) => callSchedule(action, id)))
+        const failed = results.filter((r): r is PromiseRejectedResult => r.status === 'rejected')
+        if (failed.length > 0) {
+            const reason = failed[0].reason instanceof Error ? failed[0].reason.message : 'ukjent feil'
+            const verb = action === 'confirm_schedule' ? 'Godkjenning' : 'Avgodkjenning'
+            setErrorMessage(ids.length > 1 ? `${verb} feilet for ${failed.length} av ${ids.length} vakter: ${reason}` : `${verb} feilet: ${reason}`)
         }
+        setBusy(false)
+        setReloadKey((k) => k + 1)
     }
     const approveOne = (id: string) => run('confirm_schedule', [id])
     const disproveOne = (id: string) => run('disprove_schedule', [id])

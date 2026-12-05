@@ -1,4 +1,4 @@
-import { ReactNode, useState } from 'react'
+import { ReactNode, useRef, useState } from 'react'
 import { Alert, BodyShort, Button, Detail, HStack, Textarea, VStack } from '@navikt/ds-react'
 import { PencilIcon } from '@navikt/aksel-icons'
 import { User } from '../../types/types'
@@ -33,11 +33,13 @@ export const EditableText = ({
     value,
     editable,
     onSave,
+    disabled = false,
 }: {
     label: string
     value: string
     editable: boolean
     onSave: (value: string) => Promise<void>
+    disabled?: boolean
 }) => {
     const [editing, setEditing] = useState(false)
     const [draft, setDraft] = useState(value)
@@ -58,6 +60,7 @@ export const EditableText = ({
                     <Button
                         size="xsmall"
                         loading={saving}
+                        disabled={disabled && !saving}
                         onClick={async () => {
                             setSaving(true)
                             setError(null)
@@ -102,6 +105,7 @@ export const EditableText = ({
                     variant="tertiary"
                     data-color="neutral"
                     icon={<PencilIcon title={`Rediger ${label.toLowerCase()}`} />}
+                    disabled={disabled}
                     onClick={() => {
                         setDraft(current)
                         setEditing(true)
@@ -115,4 +119,27 @@ export const EditableText = ({
 export const updateUser = async (user: User) => {
     const response = await fetch('/api/update_user/', { method: 'PUT', body: JSON.stringify(user) })
     if (!response.ok) throw new Error(`Status ${response.status}`)
+}
+
+type EditableField = 'contact_info' | 'description'
+
+/** Lagrer ett felt om gangen, alltid oppå siste lagrede versjon, så samtidige lagringer ikke overskriver hverandre. */
+export const useSerializedUserSave = (initial: User, onSaved?: (user: User) => void | Promise<void>) => {
+    const latest = useRef(initial)
+    const queue = useRef<Promise<void>>(Promise.resolve())
+    const [pending, setPending] = useState(0)
+
+    const save = (field: EditableField) => (value: string) => {
+        setPending((n) => n + 1)
+        const run = queue.current.then(async () => {
+            const next = { ...latest.current, [field]: value }
+            await updateUser(next)
+            latest.current = next
+            await onSaved?.(next)
+        })
+        queue.current = run.catch(() => {})
+        return run.finally(() => setPending((n) => n - 1))
+    }
+
+    return { save, saving: pending > 0 }
 }
