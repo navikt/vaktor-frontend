@@ -13,9 +13,21 @@ type Period = {
     end: number
     schedule: Schedules
     details: string[]
+    lane: number
 }
 
-type Row = { label: string; icon: ReactNode; periods: Period[] }
+type Row = { label: string; icon: ReactNode; periods: Period[]; lanes: number }
+
+const assignLanes = (periods: Period[]) => {
+    const laneEnds: number[] = []
+    periods.forEach((p) => {
+        let lane = laneEnds.findIndex((end) => end <= p.start)
+        if (lane === -1) lane = laneEnds.length
+        laneEnds[lane] = p.end
+        p.lane = lane
+    })
+    return Math.max(1, laneEnds.length)
+}
 
 const KIND_STYLE: Record<Kind, { label: string; bg: string; border: string; text: string; icon: ReactNode }> = {
     vakt: {
@@ -43,6 +55,7 @@ const KIND_STYLE: Record<Kind, { label: string; bg: string; border: string; text
 
 const DAY = 24 * 60 * 60
 const ROW_HEIGHT = 32
+const LANE_GAP = 4
 const LABEL_WIDTH = 120
 
 const range = (s: Schedules) => `${formatTimestamp(s.start_timestamp)} – ${formatTimestamp(s.end_timestamp)}`
@@ -53,7 +66,7 @@ const buildRows = (schedules: Schedules[]): Row[] => {
 
     const bytter = new Map<string, Schedules>()
     schedules.filter(isBytte).forEach((b) => bytter.set(b.id, b))
-    ordinary.forEach((v) => (v.vakter ?? []).filter(isBytte).forEach((b) => bytter.set(b.id, b)))
+    ordinary.forEach((v) => getBytterForVakt(v).forEach((b) => bytter.set(b.id, b)))
     const alleBytter = Array.from(bytter.values())
 
     const vaktPeriods: Period[] = ordinary.flatMap((vakt) => {
@@ -67,6 +80,7 @@ const buildRows = (schedules: Schedules[]): Row[] => {
             end,
             schedule: vakt,
             details,
+            lane: 0,
         }))
     })
 
@@ -79,6 +93,7 @@ const buildRows = (schedules: Schedules[]): Row[] => {
             end: b.end_timestamp,
             schedule: b,
             details: fra ? [`Bytte fra ${fra.user.name}`] : [],
+            lane: 0,
         }
     })
 
@@ -89,11 +104,16 @@ const buildRows = (schedules: Schedules[]): Row[] => {
         end: b.end_timestamp,
         schedule: b,
         details: [],
+        lane: 0,
     }))
 
+    const byStart = (a: Period, b: Period) => a.start - b.start || b.end - a.end
+    const vaktRow = [...vaktPeriods, ...byttePeriods].sort(byStart)
+    const bistandRow = bistandPeriods.sort(byStart)
+
     return [
-        { label: 'Vakter', icon: <Buildings3Icon aria-hidden />, periods: [...vaktPeriods, ...byttePeriods].sort((a, b) => a.start - b.start) },
-        { label: 'Bistand', icon: <FirstAidKitIcon aria-hidden />, periods: bistandPeriods },
+        { label: 'Vakter', icon: <Buildings3Icon aria-hidden />, periods: vaktRow, lanes: assignLanes(vaktRow) },
+        { label: 'Bistand', icon: <FirstAidKitIcon aria-hidden />, periods: bistandRow, lanes: assignLanes(bistandRow) },
     ]
 }
 
@@ -160,7 +180,7 @@ const ScheduleTimeline = ({ schedules }: { schedules: Schedules[] }) => {
                         style={{
                             position: 'relative',
                             flex: 1,
-                            height: ROW_HEIGHT,
+                            height: row.lanes * ROW_HEIGHT + (row.lanes - 1) * LANE_GAP,
                             margin: 0,
                             padding: 0,
                             listStyle: 'none',
@@ -188,8 +208,8 @@ const ScheduleTimeline = ({ schedules }: { schedules: Schedules[] }) => {
                                         onClick={(e) => setActive(isActive ? null : { period: p, anchor: e.currentTarget })}
                                         style={{
                                             position: 'absolute',
-                                            top: 0,
-                                            bottom: 0,
+                                            top: p.lane * (ROW_HEIGHT + LANE_GAP),
+                                            height: ROW_HEIGHT,
                                             left: `${pct(p.start)}%`,
                                             width: `${pct(p.end) - pct(p.start)}%`,
                                             minWidth: 4,

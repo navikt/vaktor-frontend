@@ -119,13 +119,22 @@ const assignLanes = (bars: Bar[], firstLane: number) => {
     return laneEnds.length
 }
 
+const parseJson = (res: Response) => {
+    if (!res.ok) throw new Error(`HTTP ${res.status}`)
+    return res.json()
+}
+
 const buildBars = (vakter: Schedules[]): Bar[] => {
     const bars: Bar[] = []
     const replacements = new Map<string, Schedules>()
 
     vakter.forEach((vakt) => {
         const bistand = (vakt.vakter ?? []).filter(
-            (v) => v.type === 'bistand' && v.start_timestamp < vakt.end_timestamp && v.end_timestamp > vakt.start_timestamp
+            (v) =>
+                v.type === 'bistand' &&
+                v.group_id === vakt.group_id &&
+                v.start_timestamp < vakt.end_timestamp &&
+                v.end_timestamp > vakt.start_timestamp
         )
         const vaktReplacements = [...getBytterForVakt(vakt), ...bistand]
         getEffectiveSegments(vakt, vaktReplacements).forEach(([start, end], i) =>
@@ -248,8 +257,8 @@ function VaktorTimeline() {
 
     useEffect(() => {
         fetch('/api/groups_simple')
-            .then((res) => res.json())
-            .then(setGroups)
+            .then(parseJson)
+            .then((data) => setGroups(Array.isArray(data) ? data : []))
             .catch(() => setError('Kunne ikke hente vaktlag'))
     }, [])
 
@@ -259,7 +268,7 @@ function VaktorTimeline() {
         const start = Math.floor(range.start / 1000) - 7 * 24 * 60 * 60
         const end = Math.floor(range.end / 1000)
         fetch(`/api/schedules_with_limit?start_timestamp=${start}&end_timestamp=${end}`, { signal: controller.signal })
-            .then((res) => res.json())
+            .then(parseJson)
             .then((data) => {
                 setSchedules(Array.isArray(data) ? data : [])
                 setError(null)
@@ -267,6 +276,7 @@ function VaktorTimeline() {
             })
             .catch((e) => {
                 if (e.name === 'AbortError') return
+                setSchedules([])
                 setError('Kunne ikke hente vakter')
                 setLoadedKey(key)
             })
@@ -274,6 +284,7 @@ function VaktorTimeline() {
     }, [range.start, range.end])
 
     const isLoading = loadedKey !== `${range.start}-${range.end}`
+    const showCurrent = !isLoading && !error && now >= range.start && now < range.end
     const myGroupIds = useMemo(() => new Set((user?.groups ?? []).map((g) => g.id)), [user])
     const myUserId = user?.id?.toUpperCase()
 
@@ -697,13 +708,15 @@ function VaktorTimeline() {
                                                 </span>
                                             </Button>
                                             <HStack gap="space-6" align="center" style={{ paddingLeft: 'var(--ax-space-8)' }}>
-                                                <Detail style={{ color: 'var(--ax-text-neutral-subtle)' }}>
-                                                    {row.current
-                                                        ? `Nå: ${displayName(row.current.schedule)}`
-                                                        : row.coverage
-                                                          ? 'Utenfor vakttid nå'
-                                                          : 'Ingen på vakt nå'}
-                                                </Detail>
+                                                {showCurrent && (
+                                                    <Detail style={{ color: 'var(--ax-text-neutral-subtle)' }}>
+                                                        {row.current
+                                                            ? `Nå: ${displayName(row.current.schedule)}`
+                                                            : row.coverage
+                                                              ? 'Utenfor vakttid nå'
+                                                              : 'Ingen på vakt nå'}
+                                                    </Detail>
+                                                )}
                                                 {typeLabel && (
                                                     <Tag
                                                         size="xsmall"
@@ -743,8 +756,8 @@ function VaktorTimeline() {
                     groupName={selectedBar.schedule.group.name}
                     description={selectedBar.schedule.user.description}
                     telephone={selectedBar.schedule.group.phone}
-                    startTime={formatTimestamp(selectedBar.schedule.start_timestamp)}
-                    endTime={formatTimestamp(selectedBar.schedule.end_timestamp)}
+                    startTime={formatTimestamp(selectedBar.start)}
+                    endTime={formatTimestamp(selectedBar.end)}
                     canEdit={user.id.toUpperCase() === selectedBar.schedule.user.id}
                     user={selectedBar.schedule.user}
                     schedule_id={selectedBar.schedule.id}

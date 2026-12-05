@@ -27,14 +27,24 @@ export const formatCoverage = (coverage: Coverage) => {
     return [coverage.weekday && `Hverdag ${fmt(coverage.weekday)}`, coverage.weekend && `helg ${fmt(coverage.weekend)}`].filter(Boolean).join(' · ')
 }
 
+const atLocalTime = (day: moment.Moment, minutes: number) =>
+    minutes >= 24 * 60
+        ? day.clone().add(1, 'day').startOf('day')
+        : day
+              .clone()
+              .hour(Math.floor(minutes / 60))
+              .minute(minutes % 60)
+              .second(0)
+              .millisecond(0)
+
 export const coverageIntervals = (coverage: Coverage, startSec: number, endSec: number): Interval[] => {
     const result: Interval[] = []
     for (let day = moment.unix(startSec).startOf('day'); day.unix() < endSec; day = day.clone().add(1, 'day')) {
         const offDay = day.isoWeekday() >= 6 || !!getHolidayName(day.toDate())
         const window = offDay ? coverage.weekend : coverage.weekday
         if (!window) continue
-        const s = Math.max(day.clone().add(window[0], 'minute').unix(), startSec)
-        const e = Math.min(day.clone().add(window[1], 'minute').unix(), endSec)
+        const s = Math.max(atLocalTime(day, window[0]).unix(), startSec)
+        const e = Math.min(atLocalTime(day, window[1]).unix(), endSec)
         if (e > s) result.push([s, e])
     }
     return result
