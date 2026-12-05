@@ -30,10 +30,6 @@ export enum RouterAvstemmingOkonomi {
     NAME = 'Avstemming',
     PATH = '/avstemming',
 }
-export enum RouterUnfinished {
-    NAME = 'Mangler Utbetaling',
-    PATH = '/avstemmingMangler',
-}
 
 export enum RouterVaktlagAdmin {
     NAME = 'Vaktlag',

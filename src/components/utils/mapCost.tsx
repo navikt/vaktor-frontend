@@ -3,7 +3,7 @@ import { Cost, Artskoder, Schedules } from '../../types/types'
 import { ReadMore, HelpText } from '@navikt/ds-react'
 import { useTheme } from '../../context/ThemeContext'
 
-const ARTSKODE_INFO = [
+export const ARTSKODE_INFO = [
     { kode: '2680', navn: 'Morgen', tidsrom: 'Kl. 00–06' },
     { kode: '2681', navn: 'Kveld', tidsrom: 'Kl. 20–00' },
     { kode: '2682', navn: 'Dag', tidsrom: 'Kl. 06–20' },

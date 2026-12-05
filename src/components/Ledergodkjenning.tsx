@@ -1,22 +1,45 @@
-import { Button, Table, Loader, MonthPicker, useMonthpicker, Search, Select, HelpText } from '@navikt/ds-react'
+import {
+    BodyShort,
+    Button,
+    Heading,
+    HelpText,
+    HStack,
+    Modal,
+    MonthPicker,
+    Search,
+    Select,
+    Tag,
+    ToggleGroup,
+    Tooltip,
+    useMonthpicker,
+    VStack,
+} from '@navikt/ds-react'
 import moment from 'moment'
-import { useEffect, useState, Dispatch, SetStateAction } from 'react'
+import { useEffect, useState, Dispatch } from 'react'
+import {
+    CalculatorIcon,
+    CalendarIcon,
+    CheckmarkCircleIcon,
+    CheckmarkIcon,
+    HourglassIcon,
+    PersonCheckmarkIcon,
+    SackKronerIcon,
+    TasklistIcon,
+} from '@navikt/aksel-icons'
 import { useAuth } from '../context/AuthContext'
-import { Schedules } from '../types/types'
-import ApproveButton from './utils/ApproveButton'
-
-import MapCost from './utils/mapCost'
-import MapAudit from './utils/mapAudit'
-import ErrorModal from './utils/ErrorModal'
-import MapApproveStatus from './utils/MapApproveStatus'
-import ScheduleTimeline from './utils/ScheduleTimeline'
-import RemainingVaktTime from './utils/RemainingVaktTime'
 import { useTheme } from '../context/ThemeContext'
-import { FirstAidKitIcon, RecycleIcon } from '@navikt/aksel-icons'
+import { Schedules } from '../types/types'
 import { hasAnyRole, hasRoleInGroup } from '../utils/roles'
-import { findVaktForBytte, formatTimestamp, getBytterForVakt, isBytte } from '../utils/bytter'
+import { getCostSummary, WAITING_FOR_CALCULATION } from '../utils/avstemming'
+import ErrorModal from './utils/ErrorModal'
+import ScheduleTimeline from './utils/ScheduleTimeline'
+import AvstemmingBoard from './utils/AvstemmingBoard'
+import AvstemmingHeader, { formatKr } from './utils/AvstemmingHeader'
+import LederApproveActions, { getApproveState } from './utils/LederApproveActions'
+import { APPROVAL_FLOW_NODES, ApprovalPipeline, ApprovalProcess } from './utils/ApprovalFlow'
 
 type ActionFilter = 'krever_handling' | 'ikke_utbetalt' | 'alle'
+type QuickFilter = { kind: 'step'; index: number } | { kind: 'approvable' } | { kind: 'historical' } | null
 const HISTORICAL_OPEN_APPROVE_LEVELS = new Set([0, 1, 2, 3, 4])
 const HISTORICAL_NEEDS_APPROVAL_LEVELS = new Set([0, 1, 3])
 const LEADER_SCHEDULE_LOOKBACK_MONTHS = 24
@@ -36,6 +59,8 @@ const AdminLeder = ({}) => {
     const [searchFilter, setSearchFilter] = useState('')
     const [actionFilter, setActionFilter] = useState<ActionFilter>('krever_handling')
     const [searchFilterGroup, setSearchFilterGroup] = useState('')
+    const [quickFilter, setQuickFilter] = useState<QuickFilter>(null)
+    const [bulk, setBulk] = useState<{ ids: string[]; label: string } | null>(null)
 
     const [errorMessage, setErrorMessage] = useState<string | null>(null)
     const today = new Date()
@@ -45,216 +70,6 @@ const AdminLeder = ({}) => {
         defaultSelected:
             today.getDate() <= 10 ? new Date(today.getFullYear(), today.getMonth() - 1, 1) : new Date(today.getFullYear(), today.getMonth(), 1),
     })
-
-    const DoubleOverlapTimeline = ({ schedules }: { schedules: Schedules[] }) => {
-        type Entry = { id: string; start_timestamp: number; end_timestamp: number; hasCost: boolean }
-
-        const unionIntervals = (intervals: Array<[number, number]>): Array<[number, number]> => {
-            if (intervals.length === 0) return []
-            const s = [...intervals].sort((a, b) => a[0] - b[0])
-            const res: Array<[number, number]> = [[s[0][0], s[0][1]]]
-            for (let i = 1; i < s.length; i++) {
-                const last = res[res.length - 1]
-                if (s[i][0] <= last[1]) last[1] = Math.max(last[1], s[i][1])
-                else res.push([s[i][0], s[i][1]])
-            }
-            return res
-        }
-
-        const subtractIntervals = (range: [number, number], blocked: Array<[number, number]>): Array<[number, number]> => {
-            let rem: Array<[number, number]> = [[range[0], range[1]]]
-            for (const [bs, be] of blocked) {
-                const next: Array<[number, number]> = []
-                for (const [rs, re] of rem) {
-                    if (be <= rs || bs >= re) next.push([rs, re])
-                    else {
-                        if (rs < bs) next.push([rs, bs])
-                        if (be < re) next.push([be, re])
-                    }
-                }
-                rem = next
-            }
-            return rem
-        }
-
-        const seenIds = new Set(schedules.map((s) => s.id))
-        const fromSchedules: Entry[] = schedules.map((s) => ({
-            id: s.id,
-            start_timestamp: s.start_timestamp,
-            end_timestamp: s.end_timestamp,
-            hasCost: s.cost.length > 0 && Number(s.cost[s.cost.length - 1].total_cost) > 0,
-        }))
-        const extraById = new Map<string, Entry>()
-        for (const s of schedules) {
-            for (const o of s.overlapping_schedules ?? []) {
-                if (!seenIds.has(o.id) && !extraById.has(o.id)) {
-                    extraById.set(o.id, { id: o.id, start_timestamp: o.start_timestamp, end_timestamp: o.end_timestamp, hasCost: false })
-                }
-            }
-        }
-
-        const all: Entry[] = [...fromSchedules, ...Array.from(extraById.values())]
-        const sorted = all.sort((a, b) => {
-            if (a.start_timestamp !== b.start_timestamp) return a.start_timestamp - b.start_timestamp
-            const durDiff = b.end_timestamp - b.start_timestamp - (a.end_timestamp - a.start_timestamp)
-            if (durDiff !== 0) return durDiff
-            if (a.hasCost !== b.hasCost) return a.hasCost ? -1 : 1
-            return 0
-        })
-
-        const clusterMin = Math.min(...sorted.map((s) => s.start_timestamp))
-        const clusterMax = Math.max(...sorted.map((s) => s.end_timestamp))
-        const duration = clusterMax - clusterMin || 1
-
-        const pct = (ts: number) => `${((ts - clusterMin) / duration) * 100}%`
-        const wPct = (s: number, e: number) => `${Math.max(((e - s) / duration) * 100, 0.3)}%`
-        const fmt = (ts: number) =>
-            new Date(ts * 1000)
-                .toLocaleString('no-NB', { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' })
-                .replace(',', '')
-        const fmtH = (sec: number) => {
-            const h = sec / 3600
-            return Number.isInteger(h) ? `${h}t` : `${Math.floor(h)}t ${Math.round((h % 1) * 60)}m`
-        }
-
-        const claimedSoFar: Array<[number, number]> = []
-        const entryData = sorted.map((entry, i) => {
-            const range: [number, number] = [entry.start_timestamp, entry.end_timestamp]
-            let compensated: Array<[number, number]>
-            let blocked: Array<[number, number]>
-
-            if (i === 0) {
-                compensated = [range]
-                blocked = []
-            } else {
-                const allClaimed = unionIntervals([...claimedSoFar])
-                blocked = unionIntervals(
-                    allClaimed
-                        .map(([cs, ce]): [number, number] => [Math.max(entry.start_timestamp, cs), Math.min(entry.end_timestamp, ce)])
-                        .filter(([bs, be]) => be > bs)
-                )
-                compensated = subtractIntervals(range, blocked)
-            }
-
-            const compensatedDuration = compensated.reduce((sum, [a, b]) => sum + (b - a), 0)
-            for (const iv of compensated) claimedSoFar.push(iv)
-
-            return { ...entry, isPrimary: i === 0, compensated, blocked, totalDuration: range[1] - range[0], compensatedDuration }
-        })
-
-        const greenColor = isDarkMode ? '#2d7a4f' : '#287d44'
-        const redColor = isDarkMode ? '#5a1e1e' : '#f5c6cb'
-
-        return (
-            <div style={{ marginTop: '12px', marginBottom: '4px', minWidth: '600px', paddingBottom: '4px' }}>
-                {entryData.map((s) => {
-                    const hasComp = s.compensatedDuration > 0
-                    const compHours = fmtH(s.compensatedDuration)
-                    const totalHours = fmtH(s.totalDuration)
-
-                    return (
-                        <div key={s.id} style={{ display: 'flex', alignItems: 'center', marginBottom: '14px', gap: '10px' }}>
-                            <div style={{ width: '130px', flexShrink: 0 }}>
-                                <div
-                                    style={{
-                                        fontSize: '0.8em',
-                                        fontWeight: 700,
-                                        color: s.isPrimary ? (isDarkMode ? '#7ecf9a' : '#1a5c2e') : isDarkMode ? '#b0b0b0' : '#555',
-                                    }}
-                                >
-                                    {s.isPrimary ? 'Primær' : 'Sekundær'}
-                                </div>
-                                <div style={{ fontSize: '0.72em', color: isDarkMode ? '#b0b0b0' : '#444', marginTop: '1px', fontWeight: 600 }}>
-                                    {s.isPrimary ? `${totalHours} kompensert` : hasComp ? `${compHours} kompensert` : 'ingen kompensasjon'}
-                                </div>
-                            </div>
-                            <div style={{ flex: 1, position: 'relative', height: '18px' }}>
-                                <div
-                                    style={{
-                                        position: 'absolute',
-                                        left: 0,
-                                        right: 0,
-                                        top: '50%',
-                                        transform: 'translateY(-50%)',
-                                        height: '2px',
-                                        backgroundColor: isDarkMode ? '#333' : '#e0e0e0',
-                                        borderRadius: '2px',
-                                    }}
-                                />
-                                <div
-                                    style={{
-                                        position: 'absolute',
-                                        left: pct(s.start_timestamp),
-                                        width: wPct(s.start_timestamp, s.end_timestamp),
-                                        height: '100%',
-                                        backgroundColor: isDarkMode ? '#2a2a2a' : '#efefef',
-                                        border: `1px solid ${isDarkMode ? '#555' : '#ccc'}`,
-                                        borderRadius: '3px',
-                                        boxSizing: 'border-box' as const,
-                                    }}
-                                />
-                                {s.blocked.map(([bs, be], idx) => (
-                                    <div
-                                        key={`b${idx}`}
-                                        style={{
-                                            position: 'absolute',
-                                            left: pct(bs),
-                                            width: wPct(bs, be),
-                                            height: '100%',
-                                            backgroundColor: redColor,
-                                            borderRadius: '2px',
-                                            boxSizing: 'border-box' as const,
-                                        }}
-                                    />
-                                ))}
-                                {s.compensated.map(([cs, ce], idx) => (
-                                    <div
-                                        key={`c${idx}`}
-                                        style={{
-                                            position: 'absolute',
-                                            left: pct(cs),
-                                            width: wPct(cs, ce),
-                                            height: '100%',
-                                            backgroundColor: greenColor,
-                                            borderRadius: '2px',
-                                            boxSizing: 'border-box' as const,
-                                        }}
-                                    />
-                                ))}
-                                <div
-                                    style={{
-                                        position: 'absolute',
-                                        left: pct(s.start_timestamp),
-                                        top: '100%',
-                                        marginTop: '2px',
-                                        fontSize: '0.65em',
-                                        color: isDarkMode ? '#777' : '#888',
-                                        whiteSpace: 'nowrap',
-                                    }}
-                                >
-                                    {fmt(s.start_timestamp)}
-                                </div>
-                                <div
-                                    style={{
-                                        position: 'absolute',
-                                        left: pct(s.end_timestamp),
-                                        top: '100%',
-                                        marginTop: '2px',
-                                        fontSize: '0.65em',
-                                        color: isDarkMode ? '#777' : '#888',
-                                        whiteSpace: 'nowrap',
-                                        transform: 'translateX(-100%)',
-                                    }}
-                                >
-                                    {fmt(s.end_timestamp)}
-                                </div>
-                            </div>
-                        </div>
-                    )
-                })}
-            </div>
-        )
-    }
 
     function getMonthTimestamps(currentMonth: Date) {
         const year = currentMonth.getFullYear()
@@ -360,574 +175,6 @@ const AdminLeder = ({}) => {
         }
     }
 
-    const getStatusColor = (approveLevel: number) => {
-        const lightColors = {
-            0: '#FFFFFF',
-            1: '#66CBEC',
-            2: '#FFB366',
-            3: '#99DEAD',
-            4: '#E18071',
-            5: '#E18071',
-            6: '#FFB366',
-            7: '#99DEAD',
-            8: '#E18071',
-            default: '#FFFFFF',
-        }
-
-        const darkColors = {
-            0: '#333333',
-            1: '#2d5f7a',
-            2: '#6b4a2a',
-            3: '#3d5a47',
-            4: '#6b3a35',
-            5: '#6b3a35',
-            6: '#6b4a2a',
-            7: '#3d5a47',
-            8: '#6b3a35',
-            default: '#333333',
-        }
-
-        const colors = isDarkMode ? darkColors : lightColors
-        return colors[approveLevel as keyof typeof colors] || colors.default
-    }
-
-    const getBistandBytteColor = (vaktType: string) => {
-        if (vaktType === 'bistand') {
-            return isDarkMode ? '#2d5f7a' : '#e6f4f9'
-        }
-        if (vaktType === 'bytte') {
-            return isDarkMode ? '#8b5e2f' : '#fff4cc'
-        }
-        return 'transparent'
-    }
-
-    const getTextColor = (level: 'primary' | 'secondary' | 'subtle') => {
-        if (!isDarkMode) {
-            return level === 'primary' ? '#000' : level === 'secondary' ? '#666' : '#999'
-        }
-        return level === 'primary' ? '#e0e0e0' : level === 'secondary' ? '#b0b0b0' : '#888'
-    }
-
-    const renderBytteInfo = (schedule: Schedules) => {
-        const lines: string[] = []
-        if (schedule.type === 'ordinær vakt') {
-            getBytterForVakt(schedule, itemData).forEach((b) =>
-                lines.push(`Til ${b.user.name}: ${formatTimestamp(b.start_timestamp)} – ${formatTimestamp(b.end_timestamp)}`)
-            )
-        } else if (isBytte(schedule)) {
-            const fra = findVaktForBytte(schedule, itemData)
-            if (fra) lines.push(`Fra ${fra.user.name}: ${formatTimestamp(fra.start_timestamp)} – ${formatTimestamp(fra.end_timestamp)}`)
-        }
-        if (lines.length === 0) return null
-
-        return (
-            <div style={{ marginBottom: '8px' }}>
-                <div
-                    style={{
-                        fontSize: '0.75em',
-                        fontWeight: 700,
-                        textTransform: 'uppercase',
-                        letterSpacing: '0.04em',
-                        color: isDarkMode ? '#f0c674' : '#7a4300',
-                        marginBottom: '4px',
-                        display: 'flex',
-                        alignItems: 'center',
-                        gap: '4px',
-                    }}
-                >
-                    <RecycleIcon aria-hidden />
-                    Bytte
-                </div>
-                {lines.map((line) => (
-                    <div key={line} style={{ fontSize: '0.8em', color: getTextColor('secondary') }}>
-                        {line}
-                    </div>
-                ))}
-            </div>
-        )
-    }
-
-    const renderAffectedPeriodsCell = (baseSchedule: Schedules) => {
-        const bytteInfo = renderBytteInfo(baseSchedule)
-        const changeOverlaps = (baseSchedule.vakter ?? []).filter((change) => {
-            const overlapsBase = change.start_timestamp < baseSchedule.end_timestamp && change.end_timestamp > baseSchedule.start_timestamp
-            const samePersonDifferentGroup = change.user_id === baseSchedule.user_id && change.group_id !== baseSchedule.group_id
-            return overlapsBase && (change.is_double || samePersonDifferentGroup)
-        })
-
-        const backendOverlaps = (baseSchedule.overlapping_schedules ?? [])
-            .filter((overlap) => overlap.start_timestamp < baseSchedule.end_timestamp && overlap.end_timestamp > baseSchedule.start_timestamp)
-            .map((overlap) => ({
-                id: overlap.id,
-                label: itemData.find((s) => s.group_id === overlap.group_id)?.group.name ?? overlap.group_id,
-                start_timestamp: overlap.start_timestamp,
-                end_timestamp: overlap.end_timestamp,
-            }))
-
-        const overlapMap = new Map<string, { id: string; label: string; start_timestamp: number; end_timestamp: number }>()
-        changeOverlaps.forEach((change) =>
-            overlapMap.set(change.id, {
-                id: change.id,
-                label: change.user.name,
-                start_timestamp: change.start_timestamp,
-                end_timestamp: change.end_timestamp,
-            })
-        )
-        backendOverlaps.forEach((overlap) => overlapMap.set(overlap.id, overlap))
-        const overlaps = Array.from(overlapMap.values())
-
-        if (overlaps.length === 0) {
-            return (
-                <Table.DataCell style={{ minWidth: '180px', padding: '12px' }}>
-                    {bytteInfo ?? <span style={{ fontSize: '0.85em', color: getTextColor('subtle') }}>Ingen endringer</span>}
-                </Table.DataCell>
-            )
-        }
-
-        type TimelineEntry = {
-            key: string
-            start: number
-            end: number
-        }
-
-        const baseStart = baseSchedule.start_timestamp
-        const baseEnd = baseSchedule.end_timestamp
-        const axisDuration = Math.max(baseEnd - baseStart, 1)
-
-        const entries: TimelineEntry[] = [
-            { key: `base-${baseSchedule.id}`, start: baseStart, end: baseEnd },
-            ...overlaps.map((change) => ({
-                key: `overlap-${change.id}`,
-                start: change.start_timestamp,
-                end: change.end_timestamp,
-            })),
-        ].filter((entry) => entry.end > entry.start)
-
-        const unionIntervals = (intervals: Array<[number, number]>): Array<[number, number]> => {
-            if (intervals.length === 0) return []
-            const sorted = [...intervals].sort((a, b) => a[0] - b[0])
-            const merged: Array<[number, number]> = [[sorted[0][0], sorted[0][1]]]
-            for (let i = 1; i < sorted.length; i++) {
-                const last = merged[merged.length - 1]
-                if (sorted[i][0] <= last[1]) last[1] = Math.max(last[1], sorted[i][1])
-                else merged.push([sorted[i][0], sorted[i][1]])
-            }
-            return merged
-        }
-
-        const subtractIntervals = (range: [number, number], blocked: Array<[number, number]>): Array<[number, number]> => {
-            let rem: Array<[number, number]> = [[range[0], range[1]]]
-            for (const [bs, be] of blocked) {
-                const next: Array<[number, number]> = []
-                for (const [rs, re] of rem) {
-                    if (be <= rs || bs >= re) next.push([rs, re])
-                    else {
-                        if (rs < bs) next.push([rs, bs])
-                        if (be < re) next.push([be, re])
-                    }
-                }
-                rem = next
-            }
-            return rem
-        }
-
-        const sortedByPriority = [...entries].sort((a, b) => {
-            if (a.start !== b.start) return a.start - b.start
-            return b.end - b.start - (a.end - a.start)
-        })
-
-        const claimedSoFar: Array<[number, number]> = []
-        const entrySegments = new Map<
-            string,
-            {
-                compensated: Array<[number, number]>
-                blocked: Array<[number, number]>
-                compensatedDuration: number
-                blockedDuration: number
-            }
-        >()
-
-        sortedByPriority.forEach((entry) => {
-            const range: [number, number] = [entry.start, entry.end]
-            const blocked = unionIntervals(
-                unionIntervals([...claimedSoFar])
-                    .map(([cs, ce]): [number, number] => [Math.max(entry.start, cs), Math.min(entry.end, ce)])
-                    .filter(([bs, be]) => be > bs)
-            )
-            const compensated = subtractIntervals(range, blocked)
-            const compensatedDuration = compensated.reduce((sum, [a, b]) => sum + (b - a), 0)
-            const blockedDuration = blocked.reduce((sum, [a, b]) => sum + (b - a), 0)
-            compensated.forEach((iv) => claimedSoFar.push(iv))
-            entrySegments.set(entry.key, { compensated, blocked, compensatedDuration, blockedDuration })
-        })
-
-        const pct = (ts: number) => `${((ts - baseStart) / axisDuration) * 100}%`
-        const widthPct = (start: number, end: number) => `${Math.max(((end - start) / axisDuration) * 100, 0.25)}%`
-        const formatHours = (seconds: number) => {
-            const h = seconds / 3600
-            return Number.isInteger(h) ? `${h}t` : `${Math.floor(h)}t ${Math.round((h % 1) * 60)}m`
-        }
-
-        const green = isDarkMode ? '#2d7a4f' : '#287d44'
-        const red = isDarkMode ? '#6b2c2c' : '#f5c6cb'
-        const track = isDarkMode ? '#333' : '#e0e0e0'
-        const ghost = isDarkMode ? '#2a2a2a' : '#efefef'
-        const ghostBorder = isDarkMode ? '#555' : '#ccc'
-
-        const baseKey = `base-${baseSchedule.id}`
-        const baseSeg = entrySegments.get(baseKey)
-        if (!baseSeg) {
-            return (
-                <Table.DataCell style={{ minWidth: '180px', padding: '12px' }}>
-                    {bytteInfo ?? <span style={{ fontSize: '0.85em', color: getTextColor('subtle') }}>Ingen endringer</span>}
-                </Table.DataCell>
-            )
-        }
-
-        const effectiveStart = baseSeg.compensated[0]?.[0]
-        const effectiveEnd = baseSeg.compensated[baseSeg.compensated.length - 1]?.[1]
-        const fmtDate = (ts: number) =>
-            new Date(ts * 1000)
-                .toLocaleString('no-NB', {
-                    day: '2-digit',
-                    month: '2-digit',
-                    year: 'numeric',
-                    hour: '2-digit',
-                    minute: '2-digit',
-                })
-                .replace(',', '')
-
-        return (
-            <Table.DataCell style={{ minWidth: '280px', padding: '12px' }}>
-                {bytteInfo}
-                <div
-                    style={{
-                        fontSize: '0.75em',
-                        fontWeight: 700,
-                        textTransform: 'uppercase',
-                        letterSpacing: '0.04em',
-                        color: isDarkMode ? '#f08080' : '#b00',
-                        marginBottom: '6px',
-                    }}
-                >
-                    Dobbeltvakt
-                </div>
-                <div style={{ display: 'flex', gap: '10px', alignItems: 'center' }}>
-                    <div style={{ width: '95px', flexShrink: 0 }}>
-                        <div style={{ fontSize: '0.78em', fontWeight: 700 }}>Effektiv vakt</div>
-                        <div style={{ fontSize: '0.68em', color: getTextColor('secondary') }}>
-                            {formatHours(baseSeg.compensatedDuration)} / {formatHours(baseSeg.blockedDuration)}
-                        </div>
-                    </div>
-                    <div style={{ flex: 1, position: 'relative', height: '16px' }}>
-                        <div
-                            style={{
-                                position: 'absolute',
-                                left: 0,
-                                right: 0,
-                                top: '50%',
-                                transform: 'translateY(-50%)',
-                                height: '2px',
-                                backgroundColor: track,
-                            }}
-                        />
-                        <div
-                            style={{
-                                position: 'absolute',
-                                left: pct(baseStart),
-                                width: widthPct(baseStart, baseEnd),
-                                height: '100%',
-                                backgroundColor: ghost,
-                                border: `1px solid ${ghostBorder}`,
-                                borderRadius: '3px',
-                                boxSizing: 'border-box',
-                            }}
-                        />
-                        {baseSeg.blocked.map(([bs, be], idx) => (
-                            <div
-                                key={`b-base-${idx}`}
-                                style={{
-                                    position: 'absolute',
-                                    left: pct(bs),
-                                    width: widthPct(bs, be),
-                                    height: '100%',
-                                    backgroundColor: red,
-                                    borderRadius: '2px',
-                                }}
-                            />
-                        ))}
-                        {baseSeg.compensated.map(([cs, ce], idx) => (
-                            <div
-                                key={`c-base-${idx}`}
-                                style={{
-                                    position: 'absolute',
-                                    left: pct(cs),
-                                    width: widthPct(cs, ce),
-                                    height: '100%',
-                                    backgroundColor: green,
-                                    borderRadius: '2px',
-                                }}
-                            />
-                        ))}
-                    </div>
-                </div>
-                <div style={{ marginTop: '4px', fontSize: '0.68em', color: getTextColor('secondary') }}>
-                    {effectiveStart && effectiveEnd ? `${fmtDate(effectiveStart)} – ${fmtDate(effectiveEnd)}` : 'Ingen kompensert periode'}
-                </div>
-            </Table.DataCell>
-        )
-    }
-
-    const mapVakter = (vaktliste: Schedules[]) => {
-        // Show all schedules in regular grouping. Double-shift impact is shown under "Endringer".
-        const ordinary = vaktliste
-
-        let rowCount = 0
-        const canViewCost = hasAnyRole(user, ['leveranseleder', 'personalleder', 'okonomi', 'admin', 'bdm'])
-        const columnCount = canViewCost ? 8 : 7
-
-        const allRows: JSX.Element[] = []
-
-        const groupedByMonth: Record<string, Schedules[]> = ordinary.reduce(
-            (acc: Record<string, Schedules[]>, current) => {
-                const monthKey = moment(current.start_timestamp * 1000).format('YYYY-MM')
-                if (!acc[monthKey]) {
-                    acc[monthKey] = []
-                }
-                acc[monthKey].push(current)
-                return acc
-            },
-            {} as Record<string, Schedules[]>
-        )
-
-        const monthKeys = Object.keys(groupedByMonth).sort((a, b) => b.localeCompare(a))
-
-        monthKeys.forEach((monthKey) => {
-            const schedulesInMonth = groupedByMonth[monthKey]
-            const showHistoricalChip = isHistoricalMonth(monthKey)
-            const monthLabel = moment(`${monthKey}-01`).format('MMMM YYYY')
-
-            allRows.push(
-                <Table.Row key={`month-header-${monthKey}`}>
-                    <Table.DataCell colSpan={columnCount} style={{ padding: '12px 16px' }}>
-                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '12px' }}>
-                            <b style={{ fontSize: '1.05rem' }}>{monthLabel}</b>
-                            {showHistoricalChip && (
-                                <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                                    <span
-                                        style={{
-                                            fontSize: '0.8rem',
-                                            fontWeight: 700,
-                                            color: isDarkMode ? '#f0c674' : '#7a4300',
-                                            backgroundColor: isDarkMode ? '#4a3a1a' : '#fff4cc',
-                                            borderRadius: '999px',
-                                            padding: '4px 10px',
-                                        }}
-                                    >
-                                        Historiske perioder
-                                    </span>
-                                    <HelpText title="Hva er historiske perioder?" placement="left">
-                                        Dette er perioder fra tidligere måneder som mangler godkjenning eller ennå ikke er overført til lønn. Se
-                                        statusen for hver periode.
-                                    </HelpText>
-                                </div>
-                            )}
-                        </div>
-                    </Table.DataCell>
-                </Table.Row>
-            )
-
-            const groupedByGroupName: Record<string, Schedules[]> = schedulesInMonth.reduce(
-                (acc: Record<string, Schedules[]>, current) => {
-                    const groupName = current.group.name || 'group name not set'
-                    if (!acc[groupName]) {
-                        acc[groupName] = []
-                    }
-                    acc[groupName].push(current)
-                    return acc
-                },
-                {} as Record<string, Schedules[]>
-            )
-
-            Object.keys(groupedByGroupName).forEach((groupNameKey) => {
-                groupedByGroupName[groupNameKey].sort((a, b) => a.start_timestamp - b.start_timestamp)
-            })
-
-            Object.entries(groupedByGroupName).forEach(([koststed, schedules]) => {
-                allRows.push(
-                    <Table.Row key={`header-${monthKey}-${koststed}`}>
-                        <Table.DataCell colSpan={columnCount}>
-                            <b>{koststed}</b>
-                            <ScheduleTimeline schedules={schedules} />
-                        </Table.DataCell>
-                    </Table.Row>
-                )
-
-                schedules.forEach((vakter) => {
-                    const isHistoricalRow = isHistoricalMonth(moment(vakter.start_timestamp * 1000).format('YYYY-MM'))
-                    rowCount++
-                    const vaktType = vakter.type === 'bakvakt' ? 'bistand' : vakter.type
-                    const backgroundColor = getBistandBytteColor(vaktType)
-                    const icon =
-                        vaktType === 'bistand' ? (
-                            <FirstAidKitIcon aria-hidden style={{ marginRight: '8px' }} />
-                        ) : vaktType === 'bytte' ? (
-                            <RecycleIcon aria-hidden style={{ marginRight: '8px' }} />
-                        ) : null
-
-                    allRows.push(
-                        <Table.Row key={`row-${vakter.id}`}>
-                            <Table.DataCell>{rowCount}</Table.DataCell>
-                            <Table.DataCell scope="row" style={{ padding: '12px', backgroundColor }}>
-                                <div style={{ lineHeight: '1.5' }}>
-                                    <div style={{ fontSize: '1em', fontWeight: 'bold', marginBottom: '4px', display: 'flex', alignItems: 'center' }}>
-                                        {icon}
-                                        {vakter.user.name}
-                                    </div>
-                                    <div style={{ fontSize: '0.85em', color: getTextColor('secondary') }}>{vakter.user.id.toUpperCase()}</div>
-                                    <div style={{ fontSize: '0.85em', color: getTextColor('secondary') }}>{vakter.group.name}</div>
-                                    <div style={{ fontSize: '0.85em', color: getTextColor('subtle'), marginTop: '4px', fontStyle: 'italic' }}>
-                                        {vaktType}
-                                    </div>
-                                    {isHistoricalRow && (
-                                        <div style={{ marginTop: '6px' }}>
-                                            <span
-                                                style={{
-                                                    fontSize: '0.75em',
-                                                    fontWeight: 700,
-                                                    color: isDarkMode ? '#f0c674' : '#7a4300',
-                                                    backgroundColor: isDarkMode ? '#4a3a1a' : '#fff4cc',
-                                                    borderRadius: '999px',
-                                                    padding: '2px 8px',
-                                                }}
-                                            >
-                                                Historisk
-                                            </span>
-                                        </div>
-                                    )}
-                                </div>
-                            </Table.DataCell>
-                            <Table.DataCell style={{ minWidth: '200px', padding: '12px', backgroundColor: getStatusColor(vakter.approve_level) }}>
-                                <div style={{ lineHeight: '1.6' }}>
-                                    <div style={{ marginBottom: '8px' }}>
-                                        <MapApproveStatus status={vakter.approve_level} error={vakter.error_messages} />
-                                    </div>
-                                    <div style={{ fontSize: '0.85em', color: '#666', marginBottom: '4px' }}>
-                                        <b>ID:</b> {vakter.id}
-                                    </div>
-                                    <div style={{ fontSize: '0.85em', marginBottom: '4px' }}>
-                                        <b>Uke:</b> {moment(vakter.start_timestamp * 1000).week()}
-                                        {moment(vakter.start_timestamp * 1000).week() < moment(vakter.end_timestamp * 1000).week()
-                                            ? ' - ' + moment(vakter.end_timestamp * 1000).week()
-                                            : ''}
-                                    </div>
-                                    <div style={{ fontSize: '0.85em' }}>
-                                        <b>Start:</b>{' '}
-                                        {new Date(vakter.start_timestamp * 1000).toLocaleString('no-NB', {
-                                            day: '2-digit',
-                                            month: '2-digit',
-                                            year: 'numeric',
-                                            hour: '2-digit',
-                                            minute: '2-digit',
-                                        })}
-                                    </div>
-                                    <div style={{ fontSize: '0.85em', marginTop: '4px' }}>
-                                        <b>Slutt:</b>{' '}
-                                        {new Date(vakter.end_timestamp * 1000).toLocaleString('no-NB', {
-                                            day: '2-digit',
-                                            month: '2-digit',
-                                            year: 'numeric',
-                                            hour: '2-digit',
-                                            minute: '2-digit',
-                                        })}
-                                    </div>
-                                    <RemainingVaktTime schedule={vakter} others={itemData} />
-                                </div>
-                            </Table.DataCell>
-                            {renderAffectedPeriodsCell(vakter)}
-                            <Table.DataCell style={{ minWidth: '110px', padding: '8px' }}>
-                                <div>
-                                    {vakter.user_id.toLowerCase() === user.id.toLowerCase() ? (
-                                        <></>
-                                    ) : (
-                                        <>
-                                            <ApproveButton
-                                                vakt={vakter}
-                                                user={user}
-                                                setResponse={setResponse as Dispatch<SetStateAction<ResponseType>>}
-                                                confirmSchedule={confirm_schedule}
-                                                setLoading={setLoading}
-                                                loading={loading}
-                                                onError={setErrorMessage}
-                                            />
-
-                                            <Button
-                                                disabled={
-                                                    loading ||
-                                                    vakter.user_id.toLowerCase() === user.id.toLowerCase() ||
-                                                    vakter.approve_level === 0 ||
-                                                    vakter.approve_level === 2 ||
-                                                    vakter.approve_level >= 3
-                                                }
-                                                style={{
-                                                    backgroundColor: isDarkMode ? '#6b2c2c' : '#f96c6c',
-                                                    color: '#ffffff',
-                                                    height: '36px',
-                                                    marginBottom: '5px',
-                                                    width: '150px',
-                                                }}
-                                                onClick={() => disprove_schedule(vakter.id, setResponse)}
-                                            >
-                                                {loading ? <Loader /> : 'Avgodkjenn'}
-                                            </Button>
-                                        </>
-                                    )}
-                                </div>
-                            </Table.DataCell>
-
-                            {hasAnyRole(user, ['leveranseleder', 'personalleder', 'okonomi', 'admin', 'bdm']) && (
-                                <Table.DataCell style={{ padding: '8px', minWidth: '280px' }}>
-                                    {vakter.cost.length !== 0 ? (
-                                        <div
-                                            style={{
-                                                padding: '8px',
-                                                backgroundColor: isDarkMode ? '#2a2a2a' : '#f8f9fa',
-                                                borderRadius: '4px',
-                                                border: isDarkMode ? '1px solid #444' : '1px solid #e0e0e0',
-                                            }}
-                                        >
-                                            <MapCost vakt={vakter} avstemming={undefined} />
-                                        </div>
-                                    ) : (
-                                        <span style={{ fontSize: '0.85em', color: getTextColor('subtle') }}>Ingen kostnad</span>
-                                    )}
-                                </Table.DataCell>
-                            )}
-                            <Table.DataCell style={{ padding: '8px', minWidth: '200px' }}>
-                                <div
-                                    style={{
-                                        padding: '8px',
-                                        backgroundColor: isDarkMode ? '#2a2a2a' : '#f8f9fa',
-                                        borderRadius: '4px',
-                                        border: isDarkMode ? '1px solid #444' : '1px solid #e0e0e0',
-                                    }}
-                                >
-                                    {vakter.audits.length !== 0 ? (
-                                        <MapAudit audits={vakter.audits} />
-                                    ) : (
-                                        <span style={{ fontSize: '0.8em', color: getTextColor('subtle') }}>Ingen hendelser</span>
-                                    )}
-                                </div>
-                            </Table.DataCell>
-                        </Table.Row>
-                    )
-                })
-            })
-        })
-
-        return allRows
-    }
-
     useEffect(() => {
         setLoading(true)
         const historicalStatuses = Array.from(HISTORICAL_OPEN_APPROVE_LEVELS).join(',')
@@ -996,138 +243,243 @@ const AdminLeder = ({}) => {
         return (isInSelectedMonthWithActionFilter || isHistoricalOpenPeriod) && isNameMatching && isGroupMatch && isExternal
     })
 
-    let filteredListeAvVakter = mapVakter(listeAvVakter)
-    const uniqueApproveLevels = Array.from(new Set(listeAvVakter.map((vakt) => vakt.approve_level)))
-    const canBulkApprove =
-        uniqueApproveLevels.length === 1 && (uniqueApproveLevels[0] === 1 || uniqueApproveLevels[0] === 3) && listeAvVakter.length > 0
-    const tableColumnCount = hasAnyRole(user, ['leveranseleder', 'personalleder', 'okonomi', 'admin', 'bdm']) ? 8 : 7
+    const scopeVakter = itemData.filter((value) => {
+        const monthKey = moment(value.start_timestamp * 1000).format('YYYY-MM')
+        return (
+            (monthKey === selectedMonthKey || isHistoricalMonth(monthKey)) &&
+            value.user.name.toLowerCase().includes(searchFilter) &&
+            value.group.name.endsWith(searchFilterGroup) &&
+            !value.user.ekstern
+        )
+    })
+    const waitingForCalculation = scopeVakter.filter((value) => WAITING_FOR_CALCULATION.has(value.approve_level)).length
+
+    const canViewCost = hasAnyRole(user, ['leveranseleder', 'personalleder', 'okonomi', 'admin', 'bdm'])
+    const monthKeyOf = (s: Schedules) => moment(s.start_timestamp * 1000).format('YYYY-MM')
+    const sortList = (list: Schedules[]) =>
+        [...list].sort(
+            (a, b) => monthKeyOf(b).localeCompare(monthKeyOf(a)) || a.group.name.localeCompare(b.group.name) || a.start_timestamp - b.start_timestamp
+        )
+    const sortedVakter = sortList(listeAvVakter)
+    const approvableVakter = sortedVakter.filter((s) => getApproveState(s, user).canApprove)
+    const historicalVakter = sortedVakter.filter((s) => isHistoricalMonth(monthKeyOf(s)))
+
+    const bulkCandidates = (schedules: Schedules[]) => {
+        const ids = schedules.filter((s) => {
+            const state = getApproveState(s, user)
+            return state.canApprove && !state.needsConfirm
+        })
+        const levels = new Set(ids.map((s) => s.approve_level))
+        return { schedules: ids, mixed: levels.size > 1 }
+    }
+    const historicalCount = historicalVakter.length
+    const BEREGNING_STEP = APPROVAL_FLOW_NODES.findIndex((n) => n.levels.includes(2))
+
+    const displayedVakter =
+        quickFilter?.kind === 'step'
+            ? sortList(scopeVakter.filter((s) => APPROVAL_FLOW_NODES[quickFilter.index].levels.includes(s.approve_level)))
+            : quickFilter?.kind === 'approvable'
+              ? approvableVakter
+              : quickFilter?.kind === 'historical'
+                ? historicalVakter
+                : sortedVakter
+    const isStep = (index: number) => quickFilter?.kind === 'step' && quickFilter.index === index
+    const toggleQuick = (next: NonNullable<QuickFilter>, active: boolean) => setQuickFilter(active ? null : next)
+    const totalCost = sortedVakter.reduce((sum, s) => sum + (getCostSummary(s).total ?? 0), 0)
+
+    const approveOne = (id: string) => confirm_schedule(id, setResponse)
+    const disproveOne = (id: string) => disprove_schedule(id, setResponse)
+
+    const renderBulkButton = (schedules: Schedules[], label: string, size: 'small' | 'xsmall') => {
+        const { schedules: approvable, mixed } = bulkCandidates(schedules)
+        if (approvable.length === 0) return null
+        const button = (
+            <Button
+                size="small"
+                variant={size === 'small' ? 'primary' : 'secondary'}
+                data-color="success"
+                icon={<CheckmarkIcon aria-hidden />}
+                disabled={loading || mixed}
+                onClick={() => setBulk({ ids: approvable.map((s) => s.id), label })}
+            >
+                {label} ({approvable.length})
+            </Button>
+        )
+        return mixed ? <Tooltip content="Vakter i forskjellig status kan ikke godkjennes samtidig. Bruk filtrene.">{button}</Tooltip> : button
+    }
 
     return (
         <>
             <ErrorModal errorMessage={errorMessage} onClose={() => setErrorMessage(null)} />
 
-            <div style={{ display: 'flex', flexWrap: 'wrap', gap: '20px', marginBottom: '20px', alignItems: 'flex-start' }}>
-                <MonthPicker {...monthpickerProps}>
-                    <div className="grid gap-4">
-                        <MonthPicker.Input {...inputProps} label="Velg måned" />
-                    </div>
-                </MonthPicker>
-                <form style={{ width: '200px', minWidth: '200px', flex: '1 1 auto' }}>
-                    <Search label="Søk etter person" hideLabel={false} variant="simple" onChange={(text) => setSearchFilter(text)} />
-                </form>
-                <div style={{ width: '200px', minWidth: '180px', flex: '0 1 auto' }}>
-                    <Select label="Velg Gruppe" onChange={(e) => setSearchFilterGroup(e.target.value)}>
-                        <option value="">Alle</option>
+            <Modal open={bulk !== null} onClose={() => setBulk(null)} width="small" header={{ heading: bulk?.label ?? 'Godkjenn' }}>
+                <Modal.Body>
+                    <BodyShort>
+                        Godkjenn {bulk?.ids.length} {bulk?.ids.length === 1 ? 'vakt' : 'vakter'}? Vakter du ikke kan godkjenne nå, er ikke tatt med.
+                    </BodyShort>
+                </Modal.Body>
+                <Modal.Footer>
+                    <Button
+                        loading={loading}
+                        onClick={async () => {
+                            if (bulk) await confirm_schedules_bulk(bulk.ids, setResponse)
+                            setBulk(null)
+                        }}
+                    >
+                        Godkjenn
+                    </Button>
+                    <Button variant="tertiary" onClick={() => setBulk(null)} disabled={loading}>
+                        Avbryt
+                    </Button>
+                </Modal.Footer>
+            </Modal>
+
+            <AvstemmingHeader
+                title="Ledergodkjenning"
+                badge={
+                    actionFilter === 'krever_handling'
+                        ? { label: 'Trenger godkjenning', color: 'warning' }
+                        : actionFilter === 'ikke_utbetalt'
+                          ? { label: 'Åpne perioder', color: 'info' }
+                          : { label: 'Alle', color: 'neutral' }
+                }
+                summary={[
+                    {
+                        label: 'Vakter i utvalget',
+                        value: sortedVakter.length.toLocaleString('no-NO'),
+                        icon: <CalendarIcon />,
+                        color: 'info',
+                        title: 'Vis alle vakter i utvalget',
+                        onClick: () => setQuickFilter(null),
+                    },
+                    {
+                        label: 'Kan godkjennes nå',
+                        value: approvableVakter.length.toLocaleString('no-NO'),
+                        icon: <PersonCheckmarkIcon />,
+                        color: 'success',
+                        active: quickFilter?.kind === 'approvable',
+                        onClick: () => toggleQuick({ kind: 'approvable' }, quickFilter?.kind === 'approvable'),
+                    },
+                    {
+                        label: 'Venter på beregning',
+                        value: waitingForCalculation.toLocaleString('no-NO'),
+                        icon: <CalculatorIcon />,
+                        color: waitingForCalculation > 0 ? 'warning' : 'neutral',
+                        title: 'Perioder i status «Venter på utregning» eller «Venter på diff-utregning». De kan ikke godkjennes før beregningen er ferdig, og vises derfor ikke under «Trenger godkjenning».',
+                        active: isStep(BEREGNING_STEP),
+                        onClick: () => toggleQuick({ kind: 'step', index: BEREGNING_STEP }, isStep(BEREGNING_STEP)),
+                    },
+                    {
+                        label: 'Fra tidligere måneder',
+                        value: historicalCount.toLocaleString('no-NO'),
+                        icon: <HourglassIcon />,
+                        color: historicalCount > 0 ? 'warning' : 'neutral',
+                        title: 'Perioder fra tidligere måneder som mangler godkjenning eller ennå ikke er overført til lønn.',
+                        active: quickFilter?.kind === 'historical',
+                        onClick: () => toggleQuick({ kind: 'historical' }, quickFilter?.kind === 'historical'),
+                    },
+                    ...(canViewCost
+                        ? [{ label: 'Samlet kostnad', value: formatKr(totalCost), icon: <SackKronerIcon />, color: 'meta-purple' as const }]
+                        : []),
+                ]}
+                actions={renderBulkButton(displayedVakter, 'Godkjenn alle', 'small')}
+                footer={
+                    <ApprovalPipeline
+                        schedules={scopeVakter}
+                        selected={quickFilter?.kind === 'step' ? quickFilter.index : null}
+                        onSelect={(index) => toggleQuick({ kind: 'step', index }, isStep(index))}
+                        onClear={quickFilter ? () => setQuickFilter(null) : undefined}
+                    />
+                }
+                controls={
+                    <>
+                        <HStack gap="space-4" align="center" wrap={false}>
+                            <ToggleGroup
+                                size="small"
+                                value={actionFilter}
+                                onChange={(v) => {
+                                    setActionFilter(v as ActionFilter)
+                                    setQuickFilter(null)
+                                }}
+                                aria-label="Handlingsfilter"
+                            >
+                                <ToggleGroup.Item value="krever_handling" icon={<TasklistIcon aria-hidden />} label="Trenger godkjenning" />
+                                <ToggleGroup.Item value="ikke_utbetalt" icon={<HourglassIcon aria-hidden />} label="Åpne perioder" />
+                                <ToggleGroup.Item value="alle" label="Alle" />
+                            </ToggleGroup>
+                            <HelpText title="Om handlingsfilter">
+                                <b>Trenger godkjenning</b> viser perioder du kan eller må behandle nå.
+                                <br />
+                                <b>Åpne perioder</b> viser perioder i ditt ansvarsområde som ikke er utbetalt ennå.
+                                <br />
+                                Perioder fra tidligere måneder som ikke er ferdig behandlet, vises alltid.
+                            </HelpText>
+                        </HStack>
+                        <MonthPicker {...monthpickerProps}>
+                            <MonthPicker.Input {...inputProps} label="Måned" hideLabel size="small" />
+                        </MonthPicker>
+                        <div style={{ width: 280, maxWidth: '100%' }}>
+                            <Search
+                                label="Søk etter person"
+                                placeholder="Søk etter person"
+                                size="small"
+                                variant="simple"
+                                onChange={(text) => setSearchFilter(text.toLowerCase())}
+                            />
+                        </div>
+                    </>
+                }
+                controlsEnd={
+                    <Select label="Vaktlag" hideLabel size="small" value={searchFilterGroup} onChange={(e) => setSearchFilterGroup(e.target.value)}>
+                        <option value="">Alle vaktlag</option>
                         {groupNames.map((groupName) => (
                             <option key={groupName} value={groupName}>
                                 {groupName}
                             </option>
                         ))}
                     </Select>
-                </div>
-                <div style={{ width: '240px', minWidth: '220px', flex: '0 1 auto' }}>
-                    <Select
-                        label={
-                            <div style={{ display: 'flex', alignItems: 'center', gap: '4px' }}>
-                                <span>Krever handling</span>
-                                <HelpText strategy="fixed" title="Om handlingsfilter">
-                                    <div>
-                                        <b>Krever handling</b>
-                                        <br />
-                                        <i>Trenger godkjenning</i> viser perioder du kan/må behandle nå.
-                                        <br />
-                                        <i>Vis åpne perioder</i> viser perioder som ikke er utbetalt ennå innenfor ditt ansvarsområde.
-                                        <br />
-                                        Historiske perioder med status 0-4 vises alltid.
-                                    </div>
-                                </HelpText>
-                            </div>
-                        }
-                        value={actionFilter}
-                        onChange={(e) => setActionFilter(e.target.value as ActionFilter)}
-                    >
-                        <option value="krever_handling">Trenger godkjenning</option>
-                        <option value="ikke_utbetalt">Vis åpne perioder</option>
-                        <option value="alle">Vis alle</option>
-                    </Select>
-                </div>
+                }
+            />
 
-                <div style={{ display: 'grid', alignItems: 'start', width: '200px', minWidth: '180px', flex: '0 1 auto' }}>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: '4px', marginBottom: '4px' }}>
-                        <span style={{ fontWeight: 'bold' }}>Godkjenn alle</span>
-                        <HelpText strategy="fixed" title="Bakvakt?">
-                            <div>
-                                <b>Approve All</b>
-                                <br />
-                                Denne knappen vil godkjenne samtlige vakter i lista under. Du kan bruke filterfunksjonaliteten (til venstre) for å
-                                redusere antall vakter du godkjenner i bulk. <br />
-                                <br />
-                                Vakter i forskjellig status kan ikke godkjennes samtidig.
-                            </div>
-                        </HelpText>
-                    </div>
-                    <Button
-                        style={{ width: '100%', height: '50px' }}
-                        disabled={!canBulkApprove}
-                        onClick={() =>
-                            confirm_schedules_bulk(
-                                listeAvVakter.map((vakt) => vakt.id),
-                                setResponse
-                            )
-                        }
-                    >
-                        Approve All
-                    </Button>
-                </div>
-            </div>
-
-            <Table
-                style={{
-                    width: '100%',
-                    backgroundColor: isDarkMode ? '#1a1a1a' : 'white',
-                    marginBottom: '3vh',
-                    marginTop: '2vh',
-                }}
-            >
-                <Table.Header>
-                    <Table.Row>
-                        <Table.HeaderCell>#</Table.HeaderCell>
-                        <Table.HeaderCell scope="col">Navn</Table.HeaderCell>
-                        <Table.HeaderCell scope="col">Periode</Table.HeaderCell>
-                        <Table.HeaderCell scope="col">Endringer</Table.HeaderCell>
-                        <Table.HeaderCell scope="col">Actions</Table.HeaderCell>
-                        {hasAnyRole(user, ['leveranseleder', 'personalleder', 'okonomi', 'admin', 'bdm']) && (
-                            <Table.HeaderCell scope="col">Kostnad</Table.HeaderCell>
-                        )}
-                        <Table.HeaderCell scope="col">Audit</Table.HeaderCell>
-                    </Table.Row>
-                </Table.Header>
-                <Table.Body>
-                    {filteredListeAvVakter.length === 0 ? (
-                        <Table.Row>
-                            <Table.DataCell colSpan={tableColumnCount} style={{ textAlign: 'center', padding: '48px 16px' }}>
-                                {loading ? (
-                                    <Loader />
-                                ) : actionFilter === 'krever_handling' ? (
-                                    <div>
-                                        <div style={{ fontSize: '4rem', lineHeight: 1, marginBottom: '12px' }} aria-hidden>
-                                            ✅
-                                        </div>
-                                        <div style={{ fontSize: '2rem', fontWeight: 700, color: isDarkMode ? '#7ddc83' : '#1f7a2e' }}>All good!</div>
-                                        <div style={{ fontSize: '1.4rem', marginTop: '8px', color: isDarkMode ? '#b8d8b8' : '#2f5f34' }}>
-                                            Ingen perioder trenger godkjenning.
-                                        </div>
-                                    </div>
-                                ) : (
-                                    <div style={{ fontSize: '1.2rem', color: isDarkMode ? '#b0b0b0' : '#666' }}>Ingen treff!</div>
-                                )}
-                            </Table.DataCell>
-                        </Table.Row>
+            <AvstemmingBoard
+                vaktliste={displayedVakter}
+                groupBy="group"
+                groupKeyFn={(s) => `${moment(s.start_timestamp * 1000).format('MMMM YYYY')} · ${s.group.name}`}
+                renderGroupHeader={(_, schedules) => <ScheduleTimeline schedules={schedules} />}
+                renderGroupTags={(_, schedules) =>
+                    schedules.length > 0 && isHistoricalMonth(monthKeyOf(schedules[0])) ? (
+                        <Tag size="xsmall" variant="moderate" data-color="warning" icon={<HourglassIcon aria-hidden />}>
+                            Tidligere måned
+                        </Tag>
+                    ) : null
+                }
+                renderGroupActions={(_, schedules) => renderBulkButton(schedules, 'Godkjenn vaktlag', 'xsmall')}
+                renderRowAction={(vakt) => (
+                    <LederApproveActions vakt={vakt} user={user} loading={loading} onApprove={approveOne} onDisprove={disproveOne} compact />
+                )}
+                renderPanelActions={(vakt) => (
+                    <VStack gap="space-12">
+                        <ApprovalProcess vakt={vakt} />
+                        <LederApproveActions vakt={vakt} user={user} loading={loading} onApprove={approveOne} onDisprove={disproveOne} />
+                    </VStack>
+                )}
+                isDarkMode={isDarkMode}
+                loading={loading}
+                showCost={canViewCost}
+                emptyState={
+                    actionFilter === 'krever_handling' && !quickFilter ? (
+                        <VStack gap="space-8" align="center" style={{ padding: 'var(--ax-space-24) 0', textAlign: 'center' }}>
+                            <CheckmarkCircleIcon aria-hidden style={{ fontSize: 48, color: 'var(--ax-text-success)' }} />
+                            <Heading level="2" size="medium">
+                                Alt er godkjent
+                            </Heading>
+                            <BodyShort style={{ color: 'var(--ax-text-neutral-subtle)' }}>Ingen perioder trenger godkjenning.</BodyShort>
+                        </VStack>
                     ) : (
-                        filteredListeAvVakter
-                    )}
-                </Table.Body>
-            </Table>
+                        <BodyShort>Ingen treff.</BodyShort>
+                    )
+                }
+            />
         </>
     )
 }

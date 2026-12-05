@@ -70,7 +70,7 @@ const buildRows = (schedules: Schedules[]): Row[] => {
     const alleBytter = Array.from(bytter.values())
 
     const vaktPeriods: Period[] = ordinary.flatMap((vakt) => {
-        const vaktBytter = getBytterForVakt(vakt, alleBytter)
+        const vaktBytter = getBytterForVakt(vakt, [...ordinary, ...alleBytter])
         const details =
             vaktBytter.length > 0 ? [`Opprinnelig: ${range(vakt)}`, ...vaktBytter.map((b) => `Bytte til ${b.user.name}: ${range(b)}`)] : []
         return getEffectiveSegments(vakt, vaktBytter).map(([start, end], i) => ({

@@ -42,7 +42,6 @@ const Navbar: React.FC = () => {
         { route: Routes.RouterDineVakter, roles: ['vakthaver', 'vaktsjef', 'leveranseleder', 'admin'] },
         { route: Routes.RouterLedergodkjenning, roles: ['vaktsjef', 'leveranseleder', 'personalleder', 'admin', 'bdm'] },
         { route: Routes.RouterAvstemmingOkonomi, roles: ['okonomi', 'admin'] },
-        { route: Routes.RouterUnfinished, roles: ['admin'] },
         { route: Routes.RouterVaktlagAdmin, roles: ['admin', 'leveranseleder'] },
         { route: Routes.RouterBrukerAdmin, roles: ['admin'] },
         { route: Routes.RouterAudit, roles: ['admin', 'okonomi'] },

@@ -1,33 +1,36 @@
 import {
-    Table,
-    Loader,
     MonthPicker,
     useMonthpicker,
     Search,
     Select,
     Button,
     Modal,
-    ExpansionCard,
-    CheckboxGroup,
-    Checkbox,
+    Chips,
+    Detail,
+    BodyShort,
     Alert,
     UNSAFE_Combobox,
     TextField,
+    ToggleGroup,
 } from '@navikt/ds-react'
+import { useRouter } from 'next/router'
 import moment from 'moment'
-import { Dispatch, useEffect, useState } from 'react'
+import { Dispatch, useEffect, useRef, useState } from 'react'
 import { useAuth } from '../context/AuthContext'
 import ScheduleTimeline from './utils/ScheduleTimeline'
 import { useTheme } from '../context/ThemeContext'
 import { Schedules, OverlappingSchedule } from '../types/types'
-import { mapVakterAdmin } from './utils/mapVakterAdmin'
+import AvstemmingBoard from './utils/AvstemmingBoard'
+import { GroupBy } from '../utils/avstemming'
 import EndreVaktButton from './utils/AdminAdjustDate'
 import VarsleModal from './VarsleModal'
 import ErrorModal from './utils/ErrorModal'
 import AuditModal from './AuditModal'
 import { hasAnyRole } from '../utils/roles'
 import { clusterDoubleShifts } from '../utils/doubleShiftClustering'
-import { FunnelIcon } from '@navikt/aksel-icons'
+import { ArrowsCirclepathIcon, BellIcon, CalendarIcon, EyeIcon, FileExportIcon, PlusMinusSlashIcon, SackKronerIcon } from '@navikt/aksel-icons'
+import { usePr28File } from './utils/usePr28File'
+import AvstemmingHeader, { formatKr } from './utils/AvstemmingHeader'
 
 const STATUS_OPTIONS = [
     { value: 0, label: 'Trenger godkjenning' },
@@ -41,6 +44,35 @@ const STATUS_OPTIONS = [
     { value: 8, label: 'Overført til lønn etter rekjøring' },
     { value: -1, label: 'Ikke overført lønn' },
 ]
+
+type Scope = 'maned' | 'ikke_utbetalt'
+
+// Diffen som havner i diff-fila: kun status-7-vakter med ≥2 kostberegninger (siste − nest siste etter order_id).
+const getFileDiff = (schedule: Schedules): number | null => {
+    if (!schedule || !Array.isArray(schedule.cost) || schedule.cost.length < 2 || schedule.approve_level !== 7) return null
+    const costs = [...schedule.cost].sort((a, b) => Number(a.order_id) - Number(b.order_id))
+    return (Number(costs[costs.length - 1].total_cost) || 0) - (Number(costs[costs.length - 2].total_cost) || 0)
+}
+
+const FILENAME_REGEX_MANED =
+    /^((?:Diff|ordinary|rest)\s)?(?:[Oo]verført til lønn ved fil|Sendt til utbetaling ved fil): (vaktor_)?(\w{3}-\d{2}-\d{4}(?:-[a-zA-Z]+)*)\.txt(?: - Vaktor Lonn)?$/
+const FILENAME_REGEX_IKKE_UTBETALT =
+    /(Diff )?([Oo]verført til lønn ved fil|Sendt til utbetaling ved fil): (\w{3}-\d{2}-\d{4})(-[a-zA-Z]+(?:-diff)?)?\.txt( - Vaktor Lonn)?/
+
+const extractFilename = (scope: Scope, action: string): string | null => {
+    if (scope === 'maned') {
+        const match = action.match(FILENAME_REGEX_MANED)
+        return match ? `${match[2] || ''}${match[3]}.txt`.trim() : null
+    }
+    const match = action.match(FILENAME_REGEX_IKKE_UTBETALT)
+    return match ? `${match[3]}${match[4] || ''}.txt`.trim() : null
+}
+
+const monthKey = (s: Schedules) => moment(s.start_timestamp * 1000).format('YYYY-MM')
+const monthLabel = (s: Schedules) => {
+    const label = moment(s.start_timestamp * 1000).format('MMMM YYYY')
+    return label.charAt(0).toUpperCase() + label.slice(1)
+}
 
 const AvstemmingOkonomi = () => {
     const { user } = useAuth()
@@ -70,10 +102,29 @@ const AvstemmingOkonomi = () => {
 
     const [FilterOnDoubleSchedules, setFilterOnDoubleSchedules] = useState(false)
     const [FilterExternal, setFilterExternal] = useState(false)
-    const [sortBy, setSortBy] = useState<'dato' | 'koststed' | 'gruppe'>('dato')
+    const [sortBy, setSortBy] = useState<'dato' | 'koststed' | 'gruppe'>('gruppe')
     const [searchFilterKoststed, setSearchFilterKoststed] = useState('')
-    const [showFilters, setShowFilters] = useState(false)
     const [minDiffFilter, setMinDiffFilter] = useState<number | ''>('')
+    const lastQueryRef = useRef('')
+
+    const router = useRouter()
+    const [selectedYear, setSelectedYear] = useState<number>(new Date().getFullYear())
+    const yearOptions = Array.from({ length: new Date().getFullYear() - 2022 + 1 }, (_, i) => 2022 + i).reverse()
+    const [FilterExcludeCurrentMonth, setFilterExcludeCurrentMonth] = useState(false)
+    const [FilterNegativeDiff, setFilterNegativeDiff] = useState(false)
+    const [sluttetFilter, setSluttetFilter] = useState<'alle' | 'sluttet' | 'ikke'>('alle')
+    const [limit500, setLimit500] = useState(false)
+
+    const canSeeUnpaid = hasAnyRole(user, ['okonomi', 'admin'])
+    const scope: Scope = canSeeUnpaid && router.query.visning === 'ikke-utbetalt' ? 'ikke_utbetalt' : 'maned'
+    const canRemind = isAdmin || scope === 'ikke_utbetalt'
+
+    const setScope = (next: Scope) => {
+        setIdSearchResults(null)
+        router.replace({ pathname: router.pathname, query: next === 'ikke_utbetalt' ? { visning: 'ikke-utbetalt' } : {} }, undefined, {
+            shallow: true,
+        })
+    }
 
     const [idSearchResults, setIdSearchResults] = useState<Schedules[] | null>(null)
     const [idSearchLoading, setIdSearchLoading] = useState(false)
@@ -87,6 +138,7 @@ const AvstemmingOkonomi = () => {
     const [varsleModalOpen, setVarsleModalOpen] = useState(false)
 
     const showErrorModal = (message: string) => setErrorMessage(message)
+    const pr28 = usePr28File((data) => setResponse(data as never))
 
     const DoubleOverlapTimeline = ({ schedules }: { schedules: Schedules[] }) => {
         type Entry = { id: string; start_timestamp: number; end_timestamp: number; hasCost: boolean }
@@ -437,50 +489,42 @@ const AvstemmingOkonomi = () => {
     }
 
     useEffect(() => {
+        let cancelled = false
         setLoading(true)
-        const path = `/api/all_schedules_with_limit?start_timestamp=${startTimestamp}&end_timestamp=${endTimestamp}`
+        const queryKey = `${scope}-${scope === 'ikke_utbetalt' ? selectedYear : startTimestamp}`
+        if (lastQueryRef.current !== queryKey) {
+            lastQueryRef.current = queryKey
+            setItemData([])
+            setDistinctFilenames([])
+        }
+        const path =
+            scope === 'ikke_utbetalt'
+                ? `/api/unfinished_schedules?year=${selectedYear}`
+                : `/api/all_schedules_with_limit?start_timestamp=${startTimestamp}&end_timestamp=${endTimestamp}`
         fetch(path)
             .then(async (scheduleRes) => scheduleRes.json())
-            .then((itemData) => {
-                itemData.sort((a: Schedules, b: Schedules) => a.start_timestamp - b.start_timestamp)
-
-                setItemData(itemData)
-
-                const distinctGroupNames: string[] = Array.from(new Set(itemData.map((data: { group: { name: string } }) => data.group.name)))
-                const sortedGroupNames = distinctGroupNames.sort((a, b) => a.localeCompare(b))
-                setGroupNames(sortedGroupNames)
-
-                const distinctFilenames: string[] = Array.from(
-                    new Set(
-                        itemData.flatMap((data: Schedules) => {
-                            return data.audits
-                                .map((audit: { action: string }) => {
-                                    const regex =
-                                        /^((?:Diff|ordinary|rest)\s)?(?:[Oo]verført til lønn ved fil|Sendt til utbetaling ved fil): (vaktor_)?(\w{3}-\d{2}-\d{4}(?:-[a-zA-Z]+)*)\.txt(?: - Vaktor Lonn)?$/
-                                    const match = audit.action.match(regex)
-                                    if (match) {
-                                        const prefix = match[2] || ''
-                                        const filenamePart = match[3]
-                                        return `${prefix}${filenamePart}.txt`.trim()
-                                    }
-                                    return null
-                                })
-                                .filter((filename): filename is string => !!filename)
-                        })
-                    )
+            .then((data: Schedules[]) => {
+                if (cancelled) return
+                const schedules = (scope === 'ikke_utbetalt' ? data.filter((s) => s.user.ekstern === false) : data).sort(
+                    (a, b) => a.start_timestamp - b.start_timestamp
                 )
+                setItemData(schedules)
+                setGroupNames(Array.from(new Set(schedules.map((s) => s.group.name))).sort((a, b) => a.localeCompare(b)))
 
-                // Sort the filenames by date
-                const sortedFilenames = distinctFilenames.sort((a, b) => {
-                    const dateA = new Date(a.split('-').reverse().join('-'))
-                    const dateB = new Date(b.split('-').reverse().join('-'))
-                    return dateA.getTime() - dateB.getTime()
-                })
-
-                setDistinctFilenames(sortedFilenames)
+                const filenames = Array.from(
+                    new Set(schedules.flatMap((s) => s.audits.map((audit) => extractFilename(scope, audit.action)).filter((n): n is string => !!n)))
+                )
+                const byDate = (name: string) => new Date(name.split('-').reverse().join('-')).getTime()
+                setDistinctFilenames(filenames.sort((a, b) => byDate(a) - byDate(b)))
                 setLoading(false)
             })
-    }, [response, selectedMonth])
+            .catch(() => {
+                if (!cancelled) setLoading(false)
+            })
+        return () => {
+            cancelled = true
+        }
+    }, [response, selectedMonth, scope, selectedYear])
 
     if (itemData === undefined) return <></>
     if (selectedMonth === undefined) setSelected(new Date())
@@ -507,9 +551,17 @@ const AvstemmingOkonomi = () => {
 
     const filteredVakter = itemData
         .filter((value: Schedules) => {
+            const start = new Date(value.start_timestamp * 1000)
             const isMonthMatch =
-                new Date(value.start_timestamp * 1000).getMonth() === selectedMonth!.getMonth() &&
-                new Date(value.start_timestamp * 1000).getFullYear() === selectedMonth!.getFullYear()
+                scope !== 'maned' || (start.getMonth() === selectedMonth!.getMonth() && start.getFullYear() === selectedMonth!.getFullYear())
+
+            const now = new Date()
+            const isUnpaidMatch =
+                scope !== 'ikke_utbetalt' ||
+                ((!FilterExcludeCurrentMonth || start.getMonth() !== now.getMonth() || start.getFullYear() !== now.getFullYear()) &&
+                    (sluttetFilter === 'alle' || (sluttetFilter === 'sluttet' ? !!value.user.sluttet_dato : !value.user.sluttet_dato)) &&
+                    (!FilterNegativeDiff || (getFileDiff(value) ?? 0) < 0) &&
+                    (!limit500 || value.cost.length <= 500))
 
             const isNameMatch = value.user.name.toLowerCase().includes(searchFilter)
             const isGroupMatch = value.group.name.endsWith(searchFilterGroup)
@@ -536,6 +588,7 @@ const AvstemmingOkonomi = () => {
 
             return (
                 isMonthMatch &&
+                isUnpaidMatch &&
                 isNameMatch &&
                 isGroupMatch &&
                 isApproveLevelMatch &&
@@ -552,8 +605,13 @@ const AvstemmingOkonomi = () => {
                 const kB = getLatestCosts(b).latest?.koststed ?? ''
                 return kA.localeCompare(kB) || a.start_timestamp - b.start_timestamp
             }
+            if (sortBy === 'gruppe') {
+                const byMonth = scope === 'ikke_utbetalt' ? monthKey(a).localeCompare(monthKey(b)) : 0
+                return byMonth || a.group.name.localeCompare(b.group.name) || a.start_timestamp - b.start_timestamp
+            }
             return a.start_timestamp - b.start_timestamp
         })
+        .slice(0, scope === 'ikke_utbetalt' && limit500 ? 500 : undefined)
 
     const activeFilterCount = [
         searchFilterGroup !== '',
@@ -562,8 +620,9 @@ const AvstemmingOkonomi = () => {
         searchFilterActions.length > 0,
         FilterOnDoubleSchedules,
         FilterExternal,
-        sortBy !== 'dato',
+        sortBy !== 'gruppe',
         minDiffFilter !== '',
+        ...(scope === 'ikke_utbetalt' ? [FilterExcludeCurrentMonth, FilterNegativeDiff, sluttetFilter !== 'alle', limit500] : []),
     ].filter(Boolean).length
 
     const resetFilters = () => {
@@ -573,8 +632,12 @@ const AvstemmingOkonomi = () => {
         setSearchFilterActions([])
         setFilterOnDoubleSchedules(false)
         setFilterExternal(false)
-        setSortBy('dato')
+        setSortBy('gruppe')
         setMinDiffFilter('')
+        setFilterExcludeCurrentMonth(false)
+        setFilterNegativeDiff(false)
+        setSluttetFilter('alle')
+        setLimit500(false)
     }
 
     // Bruk ID-søk-resultater hvis de finnes, ellers vanlig månedsfilter
@@ -586,41 +649,51 @@ const AvstemmingOkonomi = () => {
         return clusterDoubleShifts(displayedVakter)
     })()
 
-    let listeAvVakter = mapVakterAdmin({
+    const boardProps = {
         vaktliste: displayedVakter,
         isDarkMode,
         loading,
-        setLoading,
-        setResponse,
-        setResponseError,
-        setSchedule,
-        setIsOpen,
-        setIsAuditOpen,
-        setIsLoading,
-        update_schedule,
-        delete_schedule,
-        showErrorModal,
-        showActions: isAdmin,
-        groupBy: FilterOnDoubleSchedules ? 'none' : sortBy === 'dato' ? 'none' : sortBy === 'gruppe' ? 'group' : 'koststed',
+        admin: isAdmin
+            ? {
+                  setLoading,
+                  setResponse,
+                  setResponseError,
+                  setSchedule,
+                  setIsOpen,
+                  setIsAuditOpen,
+                  setIsLoading,
+                  update_schedule,
+                  delete_schedule,
+                  showErrorModal,
+                  isAdmin,
+              }
+            : undefined,
+        groupBy: (FilterOnDoubleSchedules ? 'none' : sortBy === 'dato' ? 'none' : sortBy === 'gruppe' ? 'group' : 'koststed') as GroupBy,
         groupKeyFn: doubleClusterMap
             ? (s: Schedules) => {
                   const i = doubleClusterMap.map.get(s.id) ?? 0
                   return `Dobbeltvakt #${i + 1} — ${doubleClusterMap.clusterNames[i] ?? ''}`
               }
-            : undefined,
+            : scope === 'ikke_utbetalt' && sortBy === 'gruppe'
+              ? (s: Schedules) => `${monthLabel(s)} · ${s.group.name}`
+              : undefined,
         renderGroupHeader: doubleClusterMap
             ? (_: string, schedules: Schedules[]) => <DoubleOverlapTimeline schedules={schedules} />
             : sortBy === 'gruppe'
               ? (_: string, schedules: Schedules[]) => <ScheduleTimeline schedules={schedules} />
               : undefined,
-    })
+    }
+
+    const monthName = selectedMonth ? selectedMonth.toLocaleString('no-NO', { month: 'long' }) : ''
 
     const { totalCost, totalCostDiff } = displayedVakter.reduce(
         (acc, schedule) => {
             if (!schedule || !Array.isArray(schedule.cost) || schedule.cost.length === 0) return acc
             const { latest, previous } = getLatestCosts(schedule)
             acc.totalCost += Number(latest?.total_cost) || 0
-            if (latest && previous) {
+            if (scope === 'ikke_utbetalt') {
+                acc.totalCostDiff += getFileDiff(schedule) ?? 0
+            } else if (latest && previous) {
                 acc.totalCostDiff += (Number(latest.total_cost) || 0) - (Number(previous.total_cost) || 0)
             }
             return acc
@@ -631,8 +704,12 @@ const AvstemmingOkonomi = () => {
     return (
         <>
             {isAdmin && <ErrorModal errorMessage={errorMessage} onClose={() => setErrorMessage(null)} />}
-            {isAdmin && varsleModalOpen && (
-                <VarsleModal listeAvVakter={displayedVakter} handleClose={() => setVarsleModalOpen(false)} month={selectedMonth || new Date()} />
+            {canRemind && varsleModalOpen && (
+                <VarsleModal
+                    listeAvVakter={displayedVakter}
+                    handleClose={() => setVarsleModalOpen(false)}
+                    month={scope === 'maned' && selectedMonth ? selectedMonth : new Date()}
+                />
             )}
             {isAdmin && isAuditOpen && selectedSchedule && (
                 <AuditModal open={isAuditOpen} onClose={() => setIsAuditOpen(false)} scheduleId={selectedSchedule.id} />
@@ -650,321 +727,318 @@ const AvstemmingOkonomi = () => {
                 />
             )}
 
-            {/* Header bar */}
-            <div
-                style={{
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'space-between',
-                    flexWrap: 'wrap',
-                    gap: '12px',
-                    padding: '12px 16px',
-                    backgroundColor: isDarkMode ? '#2a2a2a' : '#f8f9fa',
-                    borderRadius: '6px',
-                    marginBottom: '16px',
-                    border: isDarkMode ? '1px solid #444' : '1px solid #e0e0e0',
-                }}
-            >
-                <div>
-                    <div style={{ fontSize: '1.1em', fontWeight: 700 }}>Avstemming ØT</div>
-                    <div style={{ fontSize: '0.85em', color: isDarkMode ? '#b0b0b0' : '#666', marginTop: '2px' }}>
-                        {displayedVakter.length} vakter &nbsp;·&nbsp; Kostnad:{' '}
-                        <b>{totalCost.toLocaleString('no-NO', { minimumFractionDigits: 2 })}</b>
-                        {totalCostDiff !== 0 && (
-                            <span
-                                style={{
-                                    marginLeft: '8px',
-                                    color: totalCostDiff < 0 ? (isDarkMode ? '#f08080' : '#c00') : isDarkMode ? '#7ecf9a' : '#1a5c2e',
+            <AvstemmingHeader
+                title="Avstemming"
+                badge={scope === 'ikke_utbetalt' ? { label: 'Ikke utbetalt', color: 'warning' } : { label: 'ØT', color: 'info' }}
+                summary={[
+                    {
+                        label: 'Antall vakter',
+                        value: displayedVakter.length.toLocaleString('no-NO'),
+                        icon: <CalendarIcon />,
+                        color: 'info',
+                    },
+                    { label: 'Samlet kostnad', value: formatKr(totalCost), icon: <SackKronerIcon />, color: 'meta-purple' },
+                    {
+                        label: scope === 'ikke_utbetalt' ? 'Diff til fil' : 'Diff siste beregning',
+                        title:
+                            scope === 'ikke_utbetalt'
+                                ? 'Sum diff for vakter som havner i diff-fila (status 7). Samme tall som forhåndsvisningen.'
+                                : 'Sum av differansen mellom de to siste kostberegningene.',
+                        value: `${totalCostDiff > 0 ? '+' : ''}${formatKr(totalCostDiff)}`,
+                        icon: <PlusMinusSlashIcon />,
+                        color: totalCostDiff < 0 ? 'danger' : 'success',
+                        tone: totalCostDiff < 0 ? 'danger' : totalCostDiff > 0 ? 'success' : undefined,
+                    },
+                ]}
+                actions={
+                    <>
+                        {canRemind && (
+                            <Button
+                                size="small"
+                                variant="secondary"
+                                data-color="neutral"
+                                disabled={displayedVakter.length <= 0}
+                                onClick={() => setVarsleModalOpen(true)}
+                                icon={<BellIcon aria-hidden />}
+                            >
+                                Send påminnelse
+                            </Button>
+                        )}
+                        {scope === 'maned' ? (
+                            <Button
+                                size="small"
+                                variant="secondary"
+                                data-color="neutral"
+                                icon={<ArrowsCirclepathIcon aria-hidden />}
+                                disabled={displayedVakter.length <= 0 || !selectedMonth}
+                                onClick={() => {
+                                    setActionReason(0)
+                                    setReberegningError(null)
+                                    setOpenState(true)
                                 }}
                             >
-                                (diff: {totalCostDiff > 0 ? '+' : ''}
-                                {totalCostDiff.toLocaleString('no-NO', { minimumFractionDigits: 2 })})
-                            </span>
-                        )}
-                    </div>
-                </div>
-
-                <div style={{ display: 'flex', gap: '10px', alignItems: 'center', flexWrap: 'wrap' }}>
-                    {isAdmin && (
-                        <Button variant="secondary" size="medium" disabled={displayedVakter.length <= 0} onClick={() => setVarsleModalOpen(true)}>
-                            Send påminnelse
-                        </Button>
-                    )}
-                    <ExpansionCard aria-label="reberegning-av-vakter" size="small">
-                        <ExpansionCard.Header>
-                            <ExpansionCard.Title size="small">Reberegning</ExpansionCard.Title>
-                        </ExpansionCard.Header>
-                        <ExpansionCard.Content>
-                            <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
-                                <Select label="Årsak" size="small" onChange={(e) => setActionReason(Number(e.target.value))}>
-                                    <option value="">Gjør et valg</option>
-                                    <option value={1}>Ordinær kjøring</option>
-                                    <option value={2}>Lønnsendring</option>
-                                    <option value={3}>Feilutregning/Feil i Vaktor</option>
-                                    <option value={4}>Sekundærkjøring</option>
-                                </Select>
+                                Reberegn {monthName}
+                            </Button>
+                        ) : (
+                            <>
                                 <Button
                                     size="small"
-                                    disabled={!actionReason}
-                                    onClick={() => {
-                                        setReberegningError(null)
-                                        setOpenState(true)
-                                    }}
+                                    variant="secondary"
+                                    data-color="neutral"
+                                    icon={<EyeIcon aria-hidden />}
+                                    disabled={loading || pr28.isLoading || displayedVakter.length === 0}
+                                    onClick={() =>
+                                        pr28.open(
+                                            2,
+                                            displayedVakter.map((s) => s.id)
+                                        )
+                                    }
                                 >
-                                    Reberegn {selectedMonth ? selectedMonth.toLocaleString('no-NO', { month: 'long' }) : ''}
+                                    Forhåndsvis diff-fil
                                 </Button>
-                                <Modal open={openState} onClose={() => setOpenState(false)} header={{ heading: 'Bekreft reberegning' }} width={500}>
-                                    <Modal.Body>
-                                        {reberegningError && (
-                                            <Alert variant="error" style={{ marginBottom: '1rem' }}>
-                                                {reberegningError}
-                                            </Alert>
-                                        )}
-                                        <p>
-                                            Er du sikker på at du vil reberegne <b>{displayedVakter.length} perioder</b> i{' '}
-                                            <b>{selectedMonth ? selectedMonth.toLocaleString('no-NO', { month: 'long' }) : ''}</b>?
-                                        </p>
-                                        <div
-                                            style={{
-                                                padding: '8px',
-                                                border: isDarkMode ? '1px solid #444' : '1px solid #ccc',
-                                                borderRadius: '5px',
-                                                backgroundColor: isDarkMode ? '#2a2a2a' : '#f8f9fa',
-                                                maxHeight: '250px',
-                                                overflowY: 'auto',
-                                            }}
-                                        >
-                                            {displayedVakter.map((s, i) => (
-                                                <div
-                                                    key={i}
-                                                    style={{
-                                                        background: isDarkMode ? '#1a1a1a' : '#f0f0f0',
-                                                        margin: '4px 0',
-                                                        padding: '4px 8px',
-                                                        borderRadius: '4px',
-                                                        fontSize: '0.85em',
-                                                    }}
-                                                >
-                                                    {s.user.name}
-                                                </div>
-                                            ))}
-                                        </div>
-                                    </Modal.Body>
-                                    <Modal.Footer>
-                                        <Button
-                                            variant="danger"
-                                            disabled={isLoading}
-                                            loading={isLoading}
-                                            onClick={() => {
-                                                if (selectedMonth) {
-                                                    setIsLoading(true)
-                                                    recalculateSchedules(
-                                                        displayedVakter.map((s) => s.id),
-                                                        actionReason
-                                                    ).then((ok) => {
-                                                        if (ok) setOpenState(false)
-                                                    })
-                                                }
-                                            }}
-                                        >
-                                            Rekalkuler nå!
-                                        </Button>
-                                        <Button variant="tertiary" onClick={() => setOpenState(false)} disabled={isLoading}>
-                                            Avbryt
-                                        </Button>
-                                    </Modal.Footer>
-                                </Modal>
-                            </div>
-                        </ExpansionCard.Content>
-                    </ExpansionCard>
-                </div>
-            </div>
-
-            {/* Filter section */}
-            <div
-                style={{
-                    padding: '12px 16px',
-                    backgroundColor: isDarkMode ? '#1f1f1f' : '#fff',
-                    border: isDarkMode ? '1px solid #333' : '1px solid #e0e0e0',
-                    borderRadius: '6px',
-                    marginBottom: '16px',
-                }}
-            >
-                {/* Primary row - always visible */}
-                <div style={{ display: 'flex', flexWrap: 'wrap', gap: '12px', alignItems: 'flex-end' }}>
-                    <MonthPicker {...monthpickerProps}>
-                        <div className="grid gap-4">
-                            <MonthPicker.Input {...inputProps} label="Måned" />
+                                <Button
+                                    size="small"
+                                    icon={<FileExportIcon aria-hidden />}
+                                    disabled={loading || pr28.isLoading || displayedVakter.length === 0}
+                                    onClick={() =>
+                                        pr28.open(
+                                            1,
+                                            displayedVakter.map((s) => s.id)
+                                        )
+                                    }
+                                >
+                                    Generer PR28-fil
+                                </Button>
+                            </>
+                        )}
+                    </>
+                }
+                controls={
+                    <>
+                        {canSeeUnpaid && (
+                            <ToggleGroup size="small" value={scope} onChange={(v) => setScope(v as Scope)} aria-label="Utvalg">
+                                <ToggleGroup.Item value="maned" icon={<CalendarIcon aria-hidden />} label="Måned" />
+                                <ToggleGroup.Item value="ikke_utbetalt" icon={<SackKronerIcon aria-hidden />} label="Ikke utbetalt" />
+                            </ToggleGroup>
+                        )}
+                        {scope === 'maned' ? (
+                            <MonthPicker {...monthpickerProps}>
+                                <MonthPicker.Input {...inputProps} label="Måned" hideLabel size="small" />
+                            </MonthPicker>
+                        ) : (
+                            <Select label="År" hideLabel size="small" value={selectedYear} onChange={(e) => setSelectedYear(Number(e.target.value))}>
+                                {yearOptions.map((y) => (
+                                    <option key={y} value={y}>
+                                        {y}
+                                    </option>
+                                ))}
+                            </Select>
+                        )}
+                        <div style={{ width: 360, maxWidth: '100%' }}>
+                            <Search
+                                label="Søk etter navn eller vakt-ID"
+                                placeholder="Søk etter navn eller vakt-ID"
+                                size="small"
+                                variant="simple"
+                                onChange={(text) => {
+                                    setSearchFilter(text.toLowerCase())
+                                    if (!text.trim()) {
+                                        setIdSearchResults(null)
+                                        setIdSearchError(null)
+                                    }
+                                }}
+                                onSearchClick={() => searchByIds(searchFilter)}
+                                onKeyDown={(e) => {
+                                    if (e.key === 'Enter') searchByIds(searchFilter)
+                                }}
+                            />
+                            {idSearchLoading && <Detail>Søker...</Detail>}
+                            {idSearchError && <Detail style={{ color: 'var(--ax-text-danger)' }}>{idSearchError}</Detail>}
                         </div>
-                    </MonthPicker>
-                    <div style={{ width: '280px' }}>
-                        <Search
-                            label="Søk etter person eller vakt-ID"
-                            hideLabel={false}
-                            variant="simple"
-                            onChange={(text) => {
-                                setSearchFilter(text.toLowerCase())
-                                if (!text.trim()) {
-                                    setIdSearchResults(null)
-                                    setIdSearchError(null)
-                                }
-                            }}
-                            onSearchClick={() => searchByIds(searchFilter)}
-                            onKeyDown={(e) => {
-                                if (e.key === 'Enter') searchByIds(searchFilter)
-                            }}
-                        />
-                        {idSearchLoading && <span style={{ fontSize: '0.8em' }}>Søker...</span>}
-                        {idSearchError && <span style={{ fontSize: '0.8em', color: '#c00' }}>{idSearchError}</span>}
-                    </div>
-                    <Button
-                        variant={activeFilterCount > 0 ? 'primary' : 'secondary'}
-                        size="medium"
-                        icon={<FunnelIcon aria-hidden />}
-                        onClick={() => setShowFilters((v) => !v)}
+                    </>
+                }
+                controlsEnd={
+                    <Select
+                        label="Sortering"
+                        hideLabel
+                        size="small"
+                        value={sortBy}
+                        onChange={(e) => setSortBy(e.target.value as 'dato' | 'koststed' | 'gruppe')}
                     >
-                        Filtre{activeFilterCount > 0 ? ` (${activeFilterCount})` : ''}
-                    </Button>
-                    {activeFilterCount > 0 && (
-                        <Button variant="tertiary" size="medium" onClick={resetFilters}>
-                            Nullstill filtre
-                        </Button>
-                    )}
-                    <div style={{ width: '160px', marginLeft: 'auto' }}>
-                        <Select label="Sortering" value={sortBy} onChange={(e) => setSortBy(e.target.value as 'dato' | 'koststed' | 'gruppe')}>
-                            <option value="dato">Dato</option>
-                            <option value="koststed">Koststed</option>
-                            <option value="gruppe">Gruppe</option>
+                        <option value="gruppe">Grupper etter vaktlag</option>
+                        <option value="koststed">Grupper etter koststed</option>
+                        <option value="dato">Ingen gruppering (dato)</option>
+                    </Select>
+                }
+                activeFilterCount={activeFilterCount}
+                onResetFilters={resetFilters}
+                filters={
+                    <>
+                        <Select label="Gruppe" size="small" value={searchFilterGroup} onChange={(e) => setSearchFilterGroup(e.target.value)}>
+                            <option value="">Alle</option>
+                            {groupNames.map((groupName) => (
+                                <option key={groupName} value={groupName}>
+                                    {groupName}
+                                </option>
+                            ))}
                         </Select>
-                    </div>
-                </div>
+                        <Select label="Koststed" size="small" value={searchFilterKoststed} onChange={(e) => setSearchFilterKoststed(e.target.value)}>
+                            <option value="">Alle</option>
+                            <option value="ukjent">Ukjent</option>
+                            {distinctKoststeder.map((k) => (
+                                <option key={k} value={k}>
+                                    {k}
+                                </option>
+                            ))}
+                        </Select>
+                        <Select label="Utbetaling" size="small" value={selectedFilename} onChange={(e) => setSelectedFilename(e.target.value)}>
+                            <option value="">Alle</option>
+                            {distinctFilenames.map((filename) => (
+                                <option key={filename} value={filename}>
+                                    {filename}
+                                </option>
+                            ))}
+                        </Select>
+                        <UNSAFE_Combobox
+                            label="Status"
+                            size="small"
+                            placeholder="Alle"
+                            options={STATUS_OPTIONS.map((s) => s.label)}
+                            isMultiSelect
+                            selectedOptions={searchFilterActions}
+                            onToggleSelected={(option, isSelected) =>
+                                setSearchFilterActions((prev) => (isSelected ? [...prev, option] : prev.filter((o) => o !== option)))
+                            }
+                        />
+                        {scope === 'ikke_utbetalt' && (
+                            <Select
+                                label="Sluttet"
+                                size="small"
+                                value={sluttetFilter}
+                                onChange={(e) => setSluttetFilter(e.target.value as 'alle' | 'sluttet' | 'ikke')}
+                            >
+                                <option value="alle">Alle</option>
+                                <option value="sluttet">Har sluttet</option>
+                                <option value="ikke">Har ikke sluttet</option>
+                            </Select>
+                        )}
+                        <TextField
+                            label="Min. diff (kr)"
+                            size="small"
+                            type="number"
+                            min={0}
+                            value={minDiffFilter}
+                            onChange={(e) => setMinDiffFilter(e.target.value === '' ? '' : Number(e.target.value))}
+                        />
+                    </>
+                }
+                toggles={
+                    <Chips size="small" aria-label="Flere filtre">
+                        <Chips.Toggle
+                            variant={FilterOnDoubleSchedules ? 'action' : 'neutral'}
+                            selected={FilterOnDoubleSchedules}
+                            onClick={() => setFilterOnDoubleSchedules((v) => !v)}
+                        >
+                            Kun dobbeltvakter
+                        </Chips.Toggle>
+                        {isAdmin && scope === 'maned' && (
+                            <Chips.Toggle
+                                variant={FilterExternal ? 'action' : 'neutral'}
+                                selected={FilterExternal}
+                                onClick={() => setFilterExternal((v) => !v)}
+                            >
+                                Skjul eksterne
+                            </Chips.Toggle>
+                        )}
+                        {scope === 'ikke_utbetalt' &&
+                            (
+                                [
+                                    ['Uten inneværende måned', FilterExcludeCurrentMonth, setFilterExcludeCurrentMonth],
+                                    ['Kun negativ diff', FilterNegativeDiff, setFilterNegativeDiff],
+                                    ['Maks 500', limit500, setLimit500],
+                                ] as const
+                            ).map(([label, selected, set]) => (
+                                <Chips.Toggle
+                                    key={label}
+                                    variant={selected ? 'action' : 'neutral'}
+                                    selected={selected}
+                                    onClick={() => set((v) => !v)}
+                                >
+                                    {label}
+                                </Chips.Toggle>
+                            ))}
+                    </Chips>
+                }
+            />
 
-                {/* Secondary row - expandable */}
-                {showFilters && (
-                    <div
+            {pr28.modal}
+
+            <Modal open={openState} onClose={() => setOpenState(false)} header={{ heading: `Reberegn ${monthName}` }} width={500}>
+                <Modal.Body>
+                    {reberegningError && (
+                        <Alert variant="error" size="small" style={{ marginBottom: 'var(--ax-space-12)' }}>
+                            {reberegningError}
+                        </Alert>
+                    )}
+                    <Select
+                        label="Årsak"
+                        value={actionReason || ''}
+                        onChange={(e) => setActionReason(Number(e.target.value))}
+                        style={{ marginBottom: 'var(--ax-space-12)' }}
+                    >
+                        <option value="">Velg årsak</option>
+                        <option value={1}>Ordinær kjøring</option>
+                        <option value={2}>Lønnsendring</option>
+                        <option value={3}>Feilutregning/Feil i Vaktor</option>
+                        <option value={4}>Sekundærkjøring</option>
+                    </Select>
+                    <BodyShort spacing>
+                        Dette reberegner <b>{displayedVakter.length} perioder</b> i <b>{monthName}</b>:
+                    </BodyShort>
+                    <ul
                         style={{
-                            display: 'flex',
-                            flexWrap: 'wrap',
-                            gap: '12px',
-                            alignItems: 'flex-end',
-                            marginTop: '12px',
-                            paddingTop: '12px',
-                            borderTop: isDarkMode ? '1px solid #333' : '1px solid #e0e0e0',
+                            margin: 0,
+                            padding: 'var(--ax-space-8) var(--ax-space-12)',
+                            listStyle: 'none',
+                            maxHeight: 250,
+                            overflowY: 'auto',
+                            border: '1px solid var(--ax-border-neutral-subtle)',
+                            borderRadius: 'var(--ax-radius-8)',
+                            background: 'var(--ax-bg-neutral-soft)',
                         }}
                     >
-                        <div style={{ width: '180px' }}>
-                            <Select label="Gruppe" value={searchFilterGroup} onChange={(e) => setSearchFilterGroup(e.target.value)}>
-                                <option value="">Alle</option>
-                                {groupNames.map((groupName) => (
-                                    <option key={groupName} value={groupName}>
-                                        {groupName}
-                                    </option>
-                                ))}
-                            </Select>
-                        </div>
-                        <div style={{ width: '180px' }}>
-                            <Select label="Koststed" value={searchFilterKoststed} onChange={(e) => setSearchFilterKoststed(e.target.value)}>
-                                <option value="">Alle</option>
-                                <option value="ukjent">Ukjent</option>
-                                {distinctKoststeder.map((k) => (
-                                    <option key={k} value={k}>
-                                        {k}
-                                    </option>
-                                ))}
-                            </Select>
-                        </div>
-                        <div style={{ width: '180px' }}>
-                            <Select label="Utbetaling" value={selectedFilename} onChange={(e) => setSelectedFilename(e.target.value)}>
-                                <option value="">Alle</option>
-                                {distinctFilenames.map((filename) => (
-                                    <option key={filename} value={filename}>
-                                        {filename}
-                                    </option>
-                                ))}
-                            </Select>
-                        </div>
-                        <div style={{ width: '260px' }}>
-                            <UNSAFE_Combobox
-                                label="Status"
-                                options={STATUS_OPTIONS.map((s) => s.label)}
-                                isMultiSelect
-                                selectedOptions={searchFilterActions}
-                                onToggleSelected={(option, isSelected) =>
-                                    setSearchFilterActions((prev) => (isSelected ? [...prev, option] : prev.filter((o) => o !== option)))
-                                }
-                            />
-                        </div>
-                        <div style={{ width: '160px' }}>
-                            <TextField
-                                label="Min. diff (kr)"
-                                type="number"
-                                min={0}
-                                placeholder="f.eks. 1000"
-                                value={minDiffFilter}
-                                onChange={(e) => setMinDiffFilter(e.target.value === '' ? '' : Number(e.target.value))}
-                            />
-                        </div>
-                        <CheckboxGroup
-                            legend=""
-                            hideLegend
-                            value={[...(FilterOnDoubleSchedules ? ['double'] : []), ...(FilterExternal ? ['hideExternal'] : [])]}
-                            onChange={(val: string[]) => {
-                                setFilterOnDoubleSchedules(val.includes('double'))
-                                if (isAdmin) setFilterExternal(val.includes('hideExternal'))
-                            }}
-                        >
-                            <Checkbox value="double">Kun dobbeltvakter</Checkbox>
-                            {isAdmin && <Checkbox value="hideExternal">Skjul eksterne</Checkbox>}
-                        </CheckboxGroup>
-                    </div>
-                )}
-            </div>
-            <div>
-                <Table
-                    zebraStripes
-                    style={{ width: '100%', backgroundColor: isDarkMode ? '#1a1a1a' : 'white', marginBottom: '3vh', marginTop: '2vh' }}
-                >
-                    <Table.Header>
-                        <Table.Row>
-                            <Table.HeaderCell style={{ padding: '6px', width: '40px' }}>#</Table.HeaderCell>
-                            <Table.HeaderCell scope="col" style={{ padding: '12px', width: '200px' }}>
-                                Navn
-                            </Table.HeaderCell>
-                            <Table.HeaderCell scope="col" style={{ padding: '12px', minWidth: '200px' }}>
-                                Periode
-                            </Table.HeaderCell>
-                            {isAdmin && (
-                                <Table.HeaderCell scope="col" style={{ padding: '12px', minWidth: '180px' }}>
-                                    Endringer
-                                </Table.HeaderCell>
-                            )}
-                            {isAdmin && (
-                                <Table.HeaderCell scope="col" style={{ padding: '12px', minWidth: '180px' }}>
-                                    Actions
-                                </Table.HeaderCell>
-                            )}
-                            <Table.HeaderCell scope="col" style={{ padding: '12px', minWidth: '250px' }}>
-                                Kost
-                            </Table.HeaderCell>
-                            <Table.HeaderCell scope="col" style={{ padding: '12px', minWidth: '200px' }}>
-                                Audit
-                            </Table.HeaderCell>
-                        </Table.Row>
-                    </Table.Header>
-                    <Table.Body>
-                        {loading ? <Loader /> : null}
-                        {listeAvVakter.length === 0 && !loading ? (
-                            <Table.Row>
-                                <Table.DataCell colSpan={isAdmin ? 7 : 5}>
-                                    <h3 style={{ margin: 'auto', color: 'red' }}>Ingen treff</h3>
-                                </Table.DataCell>
-                            </Table.Row>
-                        ) : (
-                            listeAvVakter
-                        )}
-                    </Table.Body>
-                </Table>
-            </div>
+                        {displayedVakter.map((s) => (
+                            <li key={s.id}>
+                                <BodyShort size="small">{s.user.name}</BodyShort>
+                            </li>
+                        ))}
+                    </ul>
+                </Modal.Body>
+                <Modal.Footer>
+                    <Button
+                        variant="danger"
+                        disabled={isLoading || !actionReason}
+                        loading={isLoading}
+                        onClick={() => {
+                            if (selectedMonth) {
+                                setIsLoading(true)
+                                recalculateSchedules(
+                                    displayedVakter.map((s) => s.id),
+                                    actionReason
+                                ).then((ok) => {
+                                    if (ok) setOpenState(false)
+                                })
+                            }
+                        }}
+                    >
+                        Reberegn nå
+                    </Button>
+                    <Button variant="tertiary" onClick={() => setOpenState(false)} disabled={isLoading}>
+                        Avbryt
+                    </Button>
+                </Modal.Footer>
+            </Modal>
+            <AvstemmingBoard {...boardProps} />
         </>
     )
 }
