@@ -28,15 +28,10 @@ COPY next.config.js .
 COPY tsconfig.json .
 COPY postcss.config.js .
 COPY tailwind.config.js .
-COPY sentry.client.config.ts .
-COPY sentry.server.config.ts .
-COPY sentry.edge.config.ts .
 
 ENV NEXT_TELEMETRY_DISABLED=1
 
-RUN --mount=type=secret,id=SENTRY_AUTH_TOKEN \
-    SENTRY_AUTH_TOKEN=$(cat /run/secrets/SENTRY_AUTH_TOKEN 2>/dev/null || echo "") \
-    npm run build && mkdir -p .next/cache
+RUN npm run build && mkdir -p .next/cache
 
 # Stage 3: Runtime (Chainguard distroless, nonroot)
 FROM ${NODE_RUNTIME_IMAGE} AS runner
