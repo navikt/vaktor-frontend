@@ -5,6 +5,7 @@ import {
     Heading,
     HelpText,
     HStack,
+    InlineMessage,
     Modal,
     MonthPicker,
     Select,
@@ -205,7 +206,7 @@ const DineVakter = () => {
         const y = stored.session.year
         return typeof y === 'number' && y >= FIRST_YEAR && y <= today.getFullYear() + 2 ? y : today.getFullYear()
     })
-    const { monthpickerProps, inputProps, selectedMonth } = useMonthpicker({
+    const { monthpickerProps, inputProps, selectedMonth, setSelected } = useMonthpicker({
         fromDate: new Date('Oct 01 2022'),
         toDate: new Date(today.getFullYear() + 2, today.getMonth(), today.getDate()),
         defaultSelected:
@@ -296,7 +297,8 @@ const DineVakter = () => {
     const deadlineThisMonth = deadline
         ? deadline.getFullYear() === today.getFullYear() && deadline.getMonth() === today.getMonth()
         : today.getDate() <= 10
-    const approvalMonthKey = moment(new Date(today.getFullYear(), today.getMonth() - (deadlineThisMonth ? 1 : 0), 1)).format('MMMM YYYY')
+    const approvalMonthStart = new Date(today.getFullYear(), today.getMonth() - (deadlineThisMonth ? 1 : 0), 1)
+    const approvalMonthKey = moment(approvalMonthStart).format('MMMM YYYY')
 
     const BEREGNING_STEP = APPROVAL_FLOW_NODES.findIndex((n) => n.levels.includes(2))
     const waitingForCalculation = statusScoped.filter((s) => WAITING_FOR_CALCULATION.has(s.approve_level)).length
@@ -310,6 +312,18 @@ const DineVakter = () => {
     const changeYear = (next: number) => {
         setYear(next)
         setQuickFilter(null)
+    }
+    const viewingNow =
+        periodFilter === 'ar'
+            ? year === today.getFullYear()
+            : moment(month).format('YYYY-MM') === moment(approvalMonthStart).format('YYYY-MM') ||
+              moment(month).format('YYYY-MM') === moment(today).format('YYYY-MM')
+    const goToNow = () => {
+        if (periodFilter === 'ar') changeYear(today.getFullYear())
+        else {
+            setSelected(approvalMonthStart)
+            setQuickFilter(null)
+        }
     }
     const periodLabel = periodFilter === 'ar' ? `${year}` : moment(month).format('MMMM YYYY')
 
@@ -466,6 +480,16 @@ const DineVakter = () => {
                             <MonthPicker {...monthpickerProps}>
                                 <MonthPicker.Input {...inputProps} label="Måned" hideLabel size="small" />
                             </MonthPicker>
+                        )}
+                        {!viewingNow && (
+                            <HStack gap="space-8" align="center" wrap={false}>
+                                <InlineMessage status="warning" size="small">
+                                    Du ser på {periodLabel}, ikke {periodFilter === 'ar' ? 'inneværende år' : 'måneden som er til godkjenning nå'}
+                                </InlineMessage>
+                                <Button size="xsmall" variant="secondary" onClick={goToNow}>
+                                    Gå til nå
+                                </Button>
+                            </HStack>
                         )}
                         <HStack gap="space-4" align="center" wrap={false}>
                             <Detail style={{ color: 'var(--ax-text-neutral-subtle)' }}>Bytte og bistand</Detail>
