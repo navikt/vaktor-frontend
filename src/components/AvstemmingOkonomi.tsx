@@ -10,8 +10,6 @@ import {
     ExpansionCard,
     CheckboxGroup,
     Checkbox,
-    Timeline,
-    TimelinePeriodProps,
     Alert,
     UNSAFE_Combobox,
     TextField,
@@ -19,6 +17,7 @@ import {
 import moment from 'moment'
 import { Dispatch, useEffect, useState } from 'react'
 import { useAuth } from '../context/AuthContext'
+import ScheduleTimeline from './utils/ScheduleTimeline'
 import { useTheme } from '../context/ThemeContext'
 import { Schedules, OverlappingSchedule } from '../types/types'
 import { mapVakterAdmin } from './utils/mapVakterAdmin'
@@ -28,7 +27,7 @@ import ErrorModal from './utils/ErrorModal'
 import AuditModal from './AuditModal'
 import { hasAnyRole } from '../utils/roles'
 import { clusterDoubleShifts } from '../utils/doubleShiftClustering'
-import { FirstAidKitIcon, RecycleIcon, Buildings3Icon, WaitingRoomIcon, FunnelIcon } from '@navikt/aksel-icons'
+import { FunnelIcon } from '@navikt/aksel-icons'
 
 const STATUS_OPTIONS = [
     { value: 0, label: 'Trenger godkjenning' },
@@ -302,141 +301,6 @@ const AvstemmingOkonomi = () => {
                         </div>
                     )
                 })}
-            </div>
-        )
-    }
-
-    const TimeLine = ({ schedules }: { schedules: Schedules[] }) => {
-        const vakter: TimelinePeriodProps[] = schedules
-            .filter((s) => s.type === 'ordinær vakt')
-            .map((schedule) => ({
-                start: new Date(Number(schedule.start_timestamp) * 1000),
-                end: new Date(Number(schedule.end_timestamp) * 1000),
-                status: 'success',
-                icon: <WaitingRoomIcon aria-hidden />,
-                statusLabel: 'Vakt',
-                children: (
-                    <div>
-                        <b>{schedule.user.name}</b>
-                        <br />
-                        Start:{' '}
-                        {new Date(schedule.start_timestamp * 1000).toLocaleString('no-NB', {
-                            day: '2-digit',
-                            month: '2-digit',
-                            year: 'numeric',
-                            hour: '2-digit',
-                            minute: '2-digit',
-                        })}
-                        <br />
-                        Slutt:{' '}
-                        {new Date(schedule.end_timestamp * 1000).toLocaleString('no-NB', {
-                            day: '2-digit',
-                            month: '2-digit',
-                            year: 'numeric',
-                            hour: '2-digit',
-                            minute: '2-digit',
-                        })}
-                    </div>
-                ),
-            }))
-
-        const vaktbistand: TimelinePeriodProps[] = schedules
-            .filter((s) => s.type === 'bistand')
-            .map((change) => ({
-                start: new Date(change.start_timestamp * 1000),
-                end: new Date(change.end_timestamp * 1000),
-                status: 'info',
-                icon: <FirstAidKitIcon aria-hidden />,
-                statusLabel: 'Bistand',
-                children: (
-                    <div>
-                        <b>{change.user.name}</b>
-                        <br />
-                        Start:{' '}
-                        {new Date(change.start_timestamp * 1000).toLocaleString('no-NB', {
-                            day: '2-digit',
-                            month: '2-digit',
-                            year: 'numeric',
-                            hour: '2-digit',
-                            minute: '2-digit',
-                        })}
-                        <br />
-                        Slutt:{' '}
-                        {new Date(change.end_timestamp * 1000).toLocaleString('no-NB', {
-                            day: '2-digit',
-                            month: '2-digit',
-                            year: 'numeric',
-                            hour: '2-digit',
-                            minute: '2-digit',
-                        })}
-                    </div>
-                ),
-            }))
-
-        const vaktbytter: TimelinePeriodProps[] = schedules
-            .filter((s) => s.type === 'bytte')
-            .map((change) => ({
-                start: new Date(Number(change.start_timestamp) * 1000),
-                end: new Date(Number(change.end_timestamp) * 1000),
-                status: 'warning',
-                icon: <RecycleIcon aria-hidden />,
-                statusLabel: 'Bytte',
-                children: (
-                    <div>
-                        <b>{change.user.name}</b>
-                        <br />
-                        Start:{' '}
-                        {new Date(change.start_timestamp * 1000).toLocaleString('no-NB', {
-                            day: '2-digit',
-                            month: '2-digit',
-                            year: 'numeric',
-                            hour: '2-digit',
-                            minute: '2-digit',
-                        })}
-                        <br />
-                        Slutt:{' '}
-                        {new Date(change.end_timestamp * 1000).toLocaleString('no-NB', {
-                            day: '2-digit',
-                            month: '2-digit',
-                            year: 'numeric',
-                            hour: '2-digit',
-                            minute: '2-digit',
-                        })}
-                    </div>
-                ),
-            }))
-
-        return (
-            <div
-                className="min-w-[800px]"
-                style={{
-                    /* @ts-ignore */
-                    '--ac-timeline-bar-border-radius': '0px',
-                }}
-            >
-                <Timeline>
-                    <Timeline.Row label="Vakter" icon={<Buildings3Icon aria-hidden />}>
-                        {vakter.map((p, i) => (
-                            <Timeline.Period key={i} start={p.start} end={p.end} status={p.status} icon={p.icon} statusLabel={p.statusLabel}>
-                                {p.children ?? null}
-                            </Timeline.Period>
-                        ))}
-                    </Timeline.Row>
-                    <Timeline.Row label="Bistand" icon={<FirstAidKitIcon aria-hidden />}>
-                        {vaktbistand.map((p, i) => (
-                            <Timeline.Period key={i} start={p.start} end={p.end} status={p.status} icon={p.icon} statusLabel={p.statusLabel}>
-                                {p.children ?? null}
-                            </Timeline.Period>
-                        ))}
-                    </Timeline.Row>
-                    <Timeline.Row label="Bytter" icon={<RecycleIcon aria-hidden />}>
-                        {vaktbytter.map((p, i) => (
-                            <Timeline.Period key={i} start={p.start} end={p.end} status={p.status} icon={p.icon} statusLabel={p.statusLabel}>
-                                {p.children ?? null}
-                            </Timeline.Period>
-                        ))}
-                    </Timeline.Row>
-                </Timeline>
             </div>
         )
     }
@@ -747,7 +611,7 @@ const AvstemmingOkonomi = () => {
         renderGroupHeader: doubleClusterMap
             ? (_: string, schedules: Schedules[]) => <DoubleOverlapTimeline schedules={schedules} />
             : sortBy === 'gruppe'
-              ? (_: string, schedules: Schedules[]) => <TimeLine schedules={schedules} />
+              ? (_: string, schedules: Schedules[]) => <ScheduleTimeline schedules={schedules} />
               : undefined,
     })
 

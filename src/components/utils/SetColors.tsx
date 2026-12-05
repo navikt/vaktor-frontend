@@ -33,6 +33,16 @@ export const setBorderColor: any = (color: string, isDarkMode: boolean = false) 
     return borderColor
 }
 
+const PERSON_SHADE_STEPS = [0, 10, -8, 18, -14, 6, -4, 14]
+
+export const personShade = (color: string, index: number, isDarkMode: boolean = false): string => {
+    const step = PERSON_SHADE_STEPS[index % PERSON_SHADE_STEPS.length]
+    const c = tinycolor(color)
+    const amount = Math.abs(step)
+    const lighter = isDarkMode ? step > 0 : step < 0
+    return (lighter ? c.lighten(amount / 2) : c.darken(amount / 2)).saturate(step === 0 ? 0 : 6).toString()
+}
+
 export const setInterruptionColor: any = (list: any[], itemId: string, isDarkMode: boolean = false) => {
     var interruptionColor: string = '#FFFFFF'
     list.map((listObj: any) => {

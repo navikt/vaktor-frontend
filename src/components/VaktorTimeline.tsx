@@ -1,618 +1,770 @@
-import Timeline, { TimelineHeaders, SidebarHeader, DateHeader, CustomMarker, CursorMarker } from 'react-calendar-timeline'
-import { useState, useEffect, useRef } from 'react'
-import { Moment } from 'moment'
-import { colorPicker, setGrpColor, setBorderColor, setTextColor, setInterruptionColor } from './utils/SetColors'
-import { Information, Left, Right } from '@navikt/ds-icons'
+import { useEffect, useMemo, useState } from 'react'
+import moment from 'moment'
+import {
+    Alert,
+    BodyShort,
+    Box,
+    Button,
+    DatePicker,
+    Detail,
+    Heading,
+    HStack,
+    Loader,
+    Popover,
+    Search,
+    Switch,
+    Tag,
+    ToggleGroup,
+    Tooltip,
+} from '@navikt/ds-react'
+import { CalendarIcon, ChevronLeftIcon, ChevronRightIcon, InformationSquareIcon } from '@navikt/aksel-icons'
 import GroupDetailsModal from './GroupDetailsModal'
 import ItemDetailsModal from './ItemDetailsModal'
-import { BodyShort, Label, Loader, Search, DatePicker, useRangeDatepicker, Button, HStack, ToggleGroup } from '@navikt/ds-react'
-import moment from 'moment'
-import { Schedules, User, Vaktlag } from '../types/types'
 import Overview from './OverviewNoTimeline'
+import { Schedules, Vaktlag } from '../types/types'
 import { useAuth } from '../context/AuthContext'
 import { useTheme } from '../context/ThemeContext'
+import { colorPicker, personShade, setBorderColor, setTextColor } from './utils/SetColors'
+import { formatTimestamp, getBytterForVakt, getEffectiveSegments } from '../utils/bytter'
+import { Coverage, coverageIntervals, formatCoverage, parseCoverage } from '../utils/coverage'
+import { getHolidayName } from '../utils/holidays'
 
-let today = Date.now()
+type ViewMode = 'uke' | '2uker' | 'maned' | 'egen'
+type Range = { start: number; end: number }
+type BarKind = 'vakt' | 'bytte'
+type TypeFilter = 'alle' | 'fast' | 'midlertidig'
+type DateRange = { from: Date | undefined; to?: Date | undefined }
 
-const DateRangePicker = ({ onRangeSelected }: { onRangeSelected: (start: number, end: number) => void }) => {
-    const today = new Date()
-    const { datepickerProps, toInputProps, fromInputProps } = useRangeDatepicker({
-        fromDate: new Date('2022-10-01'),
-        toDate: new Date(today.getFullYear() + 2, today.getMonth(), today.getDate()),
-        onRangeChange: (range) => {
-            if (range?.from && range?.to && range.from.getTime() !== range.to.getTime()) {
-                const startOfDay = moment(range.from).startOf('day').valueOf()
-                const endOfDay = moment(range.to).endOf('day').valueOf()
-                onRangeSelected(startOfDay, endOfDay)
-            }
-        },
+type Bar = {
+    key: string
+    kind: BarKind
+    start: number
+    end: number
+    schedule: Schedules
+    lane: number
+}
+
+type Row = {
+    group: Vaktlag
+    color: string
+    personColors: Map<string, string>
+    bars: Bar[]
+    coverage: Coverage | null
+    lanes: number
+    current?: Bar
+}
+
+const PHONE_USER_ID = 'A123456'
+const SIDEBAR_WIDTH = 260
+const LANE_HEIGHT = 34
+const ROW_PADDING = 6
+const MIN_ROW_HEIGHT = 60
+const DAY_MS = 24 * 60 * 60 * 1000
+
+const rangeFor = (mode: ViewMode, anchor: moment.Moment): Range => {
+    if (mode === 'maned') {
+        const start = anchor.clone().startOf('month')
+        return { start: start.valueOf(), end: start.clone().add(1, 'month').valueOf() }
+    }
+    const start = anchor.clone().startOf('isoWeek')
+    return {
+        start: start.valueOf(),
+        end: start
+            .clone()
+            .add(mode === '2uker' ? 2 : 1, 'week')
+            .valueOf(),
+    }
+}
+
+const shiftRange = (mode: ViewMode, range: Range, direction: 1 | -1): Range => {
+    if (mode === 'egen') {
+        const days = Math.max(1, Math.round((range.end - range.start) / DAY_MS))
+        return {
+            start: moment(range.start)
+                .add(direction * days, 'day')
+                .valueOf(),
+            end: moment(range.end)
+                .add(direction * days, 'day')
+                .valueOf(),
+        }
+    }
+    const unit = mode === 'maned' ? 'month' : 'week'
+    const amount = mode === '2uker' ? 2 : 1
+    return rangeFor(mode, moment(range.start).add(direction * amount, unit))
+}
+
+const rangeTitle = (range: Range) => {
+    const start = moment(range.start)
+    const last = moment(range.end - 1)
+    if (start.isSame(start.clone().startOf('month')) && last.isSame(start, 'month') && moment(range.end).isSame(start.clone().add(1, 'month'))) {
+        const title = start.format('MMMM YYYY')
+        return title.charAt(0).toUpperCase() + title.slice(1)
+    }
+    const weeks = start.isoWeek() === last.isoWeek() ? `Uke ${start.isoWeek()}` : `Uke ${start.isoWeek()}–${last.isoWeek()}`
+    return `${weeks} · ${start.format('D. MMM')} – ${last.format('D. MMM YYYY')}`
+}
+
+const groupPriority = (type: string) => (type === 'Midlertidlig' ? 3 : type.includes('Delvis dekning') ? 2 : 1)
+
+const displayName = (schedule: Schedules) => (schedule.user.id === PHONE_USER_ID ? schedule.group.phone : schedule.user.name)
+
+const assignLanes = (bars: Bar[], firstLane: number) => {
+    const laneEnds: number[] = []
+    bars.sort((a, b) => a.start - b.start || b.end - a.end).forEach((bar) => {
+        let lane = laneEnds.findIndex((end) => end <= bar.start)
+        if (lane === -1) lane = laneEnds.length
+        laneEnds[lane] = bar.end
+        bar.lane = firstLane + lane
+    })
+    return laneEnds.length
+}
+
+const parseJson = (res: Response) => {
+    if (!res.ok) throw new Error(`HTTP ${res.status}`)
+    return res.json()
+}
+
+const buildBars = (vakter: Schedules[]): Bar[] => {
+    const bars: Bar[] = []
+    const replacements = new Map<string, Schedules>()
+
+    vakter.forEach((vakt) => {
+        const bistand = (vakt.vakter ?? []).filter(
+            (v) =>
+                v.type === 'bistand' &&
+                v.group_id === vakt.group_id &&
+                v.start_timestamp < vakt.end_timestamp &&
+                v.end_timestamp > vakt.start_timestamp
+        )
+        const vaktReplacements = [...getBytterForVakt(vakt), ...bistand]
+        getEffectiveSegments(vakt, vaktReplacements).forEach(([start, end], i) =>
+            bars.push({ key: `${vakt.id}-${i}`, kind: 'vakt', start, end, schedule: vakt, lane: 0 })
+        )
+        vaktReplacements.forEach((r) => replacements.set(r.id, r))
     })
 
+    replacements.forEach((r) => bars.push({ key: r.id, kind: 'bytte', start: r.start_timestamp, end: r.end_timestamp, schedule: r, lane: 0 }))
+    return bars
+}
+
+const PeriodPicker = ({ range, onChange }: { range: Range; onChange: (range: Range) => void }) => {
+    const [anchor, setAnchor] = useState<HTMLButtonElement | null>(null)
+    const [open, setOpen] = useState(false)
+    const [selected, setSelected] = useState<DateRange | undefined>()
+
     return (
-        <DatePicker {...datepickerProps} strategy="fixed">
-            <HStack gap="space-2">
-                <DatePicker.Input {...fromInputProps} label="Fra" size="small" />
-                <DatePicker.Input {...toInputProps} label="Til" size="small" />
+        <>
+            <Button
+                ref={setAnchor}
+                size="small"
+                variant="tertiary"
+                icon={<CalendarIcon aria-hidden />}
+                aria-expanded={open}
+                onClick={() => {
+                    setSelected({ from: new Date(range.start), to: new Date(range.end - 1) })
+                    setOpen(!open)
+                }}
+            >
+                Velg periode
+            </Button>
+            <Popover open={open} anchorEl={anchor} onClose={() => setOpen(false)} placement="bottom-end">
+                <Popover.Content>
+                    <DatePicker.Standalone
+                        mode="range"
+                        showWeekNumber
+                        fromDate={new Date('2022-10-01')}
+                        toDate={moment().add(2, 'year').toDate()}
+                        defaultMonth={new Date(range.start)}
+                        selected={selected}
+                        onSelect={(value) => {
+                            setSelected(value)
+                            if (value?.from && value?.to && value.from.getTime() !== value.to.getTime()) {
+                                onChange({
+                                    start: moment(value.from).startOf('day').valueOf(),
+                                    end: moment(value.to).add(1, 'day').startOf('day').valueOf(),
+                                })
+                                setOpen(false)
+                            }
+                        }}
+                    />
+                </Popover.Content>
+            </Popover>
+        </>
+    )
+}
+
+const Legend = () => {
+    const swatch = (bg: string, border: string) => (
+        <span
+            aria-hidden
+            style={{
+                display: 'inline-block',
+                width: 20,
+                height: 12,
+                background: bg,
+                border: `1px solid ${border}`,
+                borderRadius: 'var(--ax-radius-4)',
+            }}
+        />
+    )
+    return (
+        <HStack gap="space-16" align="center" style={{ marginTop: 'var(--ax-space-12)' }}>
+            <HStack gap="space-6" align="center">
+                {swatch('var(--ax-bg-neutral-moderate)', 'var(--ax-border-neutral)')}
+                <Detail>Vakt (farge per vaktlag, nyanse per person)</Detail>
             </HStack>
-        </DatePicker>
+            <HStack gap="space-6" align="center">
+                {swatch('var(--ax-bg-neutral-softA)', 'var(--ax-border-neutral-subtleA)')}
+                <Detail>Helg / helligdag</Detail>
+            </HStack>
+            <HStack gap="space-6" align="center">
+                <span aria-hidden style={{ display: 'inline-block', width: 2, height: 14, background: 'var(--ax-border-danger-strong)' }} />
+                <Detail>Nå</Detail>
+            </HStack>
+            <HStack gap="space-6" align="center">
+                {swatch('transparent', 'var(--ax-border-accent)')}
+                <Detail>Dine vakter</Detail>
+            </HStack>
+        </HStack>
     )
 }
 
 function VaktorTimeline() {
     const { user } = useAuth()
-    const { theme } = useTheme() // Force re-render when theme changes
-    const [groupData, setGroupData] = useState(null)
-    //const [itemData, setItemData] = useState(null)
-    const [itemData, setItemData] = useState<Array<any> | null>(null)
+    const { theme } = useTheme()
+    const isDarkMode = theme === 'dark'
 
-    const [isLoading, setLoading] = useState(false)
+    const [groups, setGroups] = useState<Vaktlag[] | null>(null)
+    const [schedules, setSchedules] = useState<Schedules[]>([])
+    const [loadedKey, setLoadedKey] = useState<string | null>(null)
+    const [error, setError] = useState<string | null>(null)
 
-    const [grpModalOpen, setGrpModalOpen] = useState(false)
-    const [grpName, setGrpName] = useState('')
-    const [grpType, setGrpType] = useState('')
-    const [grpPhone, setGrpPhone] = useState('')
-
-    const [itemModalOpen, setItemModalOpen] = useState(false)
-    const [itemUserName, setItemUserName] = useState('')
-    const [itemGrpName, setItemGrpName] = useState('')
-    const [itemGrpId, setItemGrpId] = useState('')
-    const [itemDescription, setItemDescription] = useState('')
-    const [itemTelephone, setItemTelephone] = useState('')
-    const [itemStartTime, setItemStartTime] = useState('')
-    const [itemEndTime, setItemEndTime] = useState('')
-    const [itemUser, setItemUser] = useState<User | undefined>(undefined)
-    const [itemScheduleId, setItemScheduleId] = useState('')
+    const [mode, setMode] = useState<ViewMode>('uke')
+    const [range, setRange] = useState<Range>(() => rangeFor('uke', moment()))
+    const [now, setNow] = useState(() => Date.now())
 
     const [searchFilter, setSearchFilter] = useState('')
-    const [vaktlagTypeFilter, setVaktlagTypeFilter] = useState<'alle' | 'midlertidig' | 'fast'>('alle')
+    const [typeFilter, setTypeFilter] = useState<TypeFilter>('alle')
+    const [onlyMine, setOnlyMine] = useState(false)
 
-    const [visibleTimeStart, setVisibleTimeStart] = useState(Math.floor(moment().startOf('isoWeek').valueOf()))
-    const [visibleTimeEnd, setVisibleTimeEnd] = useState(Math.floor(moment().startOf('isoWeek').add(8, 'day').valueOf()))
-    const [timeUnit, setTimeUnit] = useState('week')
-    const debounceTimer = useRef<NodeJS.Timeout | null>(null)
-    const lastManualUpdate = useRef<number>(0)
-    const [datePickerKey, setDatePickerKey] = useState(0)
-
-    const handleRangeSelected = (start: number, end: number) => {
-        if (debounceTimer.current) {
-            clearTimeout(debounceTimer.current)
-        }
-        debounceTimer.current = setTimeout(() => {
-            lastManualUpdate.current = Date.now()
-            setVisibleTimeStart(start)
-            setVisibleTimeEnd(end)
-        }, 500)
-    }
-
-    const onPrevClick = () => {
-        if (timeUnit === 'week') {
-            let newVisibleTimeStart = moment(visibleTimeStart).add(-1, 'week').startOf('week').valueOf()
-            let newVisibleTimeEnd = moment(visibleTimeStart).add(-1, 'week').endOf('week').valueOf()
-            setVisibleTimeStart(newVisibleTimeStart)
-            setVisibleTimeEnd(newVisibleTimeEnd)
-        }
-        if (timeUnit === 'month') {
-            let newVisibleTimeStart = moment(visibleTimeStart).add(-1, 'month').startOf('month').valueOf()
-            let newVisibleTimeEnd = moment(visibleTimeStart).add(-1, 'month').endOf('month').valueOf()
-            setVisibleTimeStart(newVisibleTimeStart)
-            setVisibleTimeEnd(newVisibleTimeEnd)
-        }
-    }
-
-    const onNextClick = () => {
-        if (timeUnit === 'week') {
-            let newVisibleTimeStart = moment(visibleTimeStart).add(1, 'week').startOf('week').valueOf()
-            let newVisibleTimeEnd = moment(visibleTimeStart).add(1, 'week').endOf('week').valueOf()
-            setVisibleTimeStart(newVisibleTimeStart)
-            setVisibleTimeEnd(newVisibleTimeEnd)
-        }
-        if (timeUnit === 'month') {
-            let newVisibleTimeStart = moment(visibleTimeStart).add(1, 'month').startOf('month').valueOf()
-            let newVisibleTimeEnd = moment(visibleTimeStart).add(1, 'month').endOf('month').valueOf()
-            setVisibleTimeStart(newVisibleTimeStart)
-            setVisibleTimeEnd(newVisibleTimeEnd)
-        }
-    }
-
-    const handleTimeHeaderChange = (unit: string) => {
-        setTimeUnit(unit)
-
-        if (unit === 'week') {
-            setVisibleTimeStart(moment().startOf('week').valueOf())
-            setVisibleTimeEnd(moment().endOf('week').valueOf())
-        }
-        if (unit === 'month') {
-            setVisibleTimeStart(moment().startOf('month').valueOf())
-            setVisibleTimeEnd(moment().endOf('month').valueOf())
-        }
-    }
-
-    const date = (timestamp: number) => {
-        let formatDate = moment.unix(timestamp)
-        return formatDate
-    }
-
-    const formattedDate = (date: number | Moment) => {
-        let formattedDate = moment(date).format('DD/MM/YY HH:mm')
-        return formattedDate
-    }
-
-    const handleTimeChange = (visibleTimeStart: number, visibleTimeEnd: number) => {
-        setVisibleTimeStart(visibleTimeStart)
-        setVisibleTimeEnd(visibleTimeEnd)
-    }
+    const [selectedGroup, setSelectedGroup] = useState<Vaktlag | null>(null)
+    const [selectedBar, setSelectedBar] = useState<Bar | null>(null)
 
     useEffect(() => {
-        const fetchData = async () => {
-            setLoading(true)
-            try {
-                let start = Math.floor(visibleTimeStart / 1000) - 7 * 24 * 60 * 60
-                let end = Math.floor(visibleTimeEnd / 1000)
+        const timer = setInterval(() => setNow(Date.now()), 60_000)
+        return () => clearInterval(timer)
+    }, [])
 
-                const [groupRes, scheduleRes] = await Promise.all([
-                    fetch('/api/groups_simple'),
-                    fetch(`/api/schedules_with_limit?start_timestamp=${start}&end_timestamp=${end}`),
-                ])
+    useEffect(() => {
+        fetch('/api/groups_simple')
+            .then(parseJson)
+            .then((data) => setGroups(Array.isArray(data) ? data : []))
+            .catch(() => setError('Kunne ikke hente vaktlag'))
+    }, [])
 
-                const groupjson = await groupRes.json()
-                const schedulejson = await scheduleRes.json()
-
-                setGroupData(groupjson)
-                setItemData(schedulejson)
-            } finally {
-                setLoading(false)
-            }
-        }
-        fetchData()
-    }, [visibleTimeStart])
-
-    if (!groupData) return <p>No profile data</p>
-
-    /*
-  --  Generating groups (vaktlag) -- 
-  */
-
-    const groupDataList: any = groupData
-
-    // Sorter etter type: fast, delvis dekning, midlertidig
-    const groupsSorted = [...groupDataList].sort((a, b) => {
-        const getTypePriority = (type: string) => {
-            if (type === 'Midlertidlig') return 3
-            if (type.includes('Delvis dekning')) return 2
-            return 1 // Fast (inkluderer Døgnkontinuerlig (24/7) og Delvis dekning)
-        }
-
-        const priorityA = getTypePriority(a.type)
-        const priorityB = getTypePriority(b.type)
-
-        if (priorityA !== priorityB) {
-            return priorityA - priorityB
-        }
-
-        // Innenfor samme gruppe, sorter alfabetisk
-        return a.name.localeCompare(b.name)
-    })
-
-    const groups: any = []
-    const groupColorList: any = []
-
-    const groupTitle = (title: string) => {
-        return title.length > 22 ? <>{title.substring(0, 21)}&hellip;</> : title
-    }
-
-    const updateGrpModal = (modalstate: boolean, groupname: string, grouptype: string, groupPhone: string) => {
-        setGrpModalOpen(modalstate)
-        setGrpName(groupname)
-        setGrpType(grouptype)
-        setGrpPhone(groupPhone)
-    }
-
-    groupsSorted
-        .filter((vaktlag: Vaktlag) => vaktlag.name.toLowerCase().includes(searchFilter.toLowerCase()))
-        .filter((vaktlag: Vaktlag) => {
-            if (vaktlagTypeFilter === 'midlertidig') return vaktlag.type === 'Midlertidlig'
-            if (vaktlagTypeFilter === 'fast') return vaktlag.type !== 'Midlertidlig'
-            return true
-        })
-        .map((vaktlag: any, index: number) => {
-            groupColorList.push({
-                group: vaktlag.id,
-                color: colorPicker(index, theme === 'dark'),
+    useEffect(() => {
+        const controller = new AbortController()
+        const key = `${range.start}-${range.end}`
+        const start = Math.floor(range.start / 1000) - 7 * 24 * 60 * 60
+        const end = Math.floor(range.end / 1000)
+        fetch(`/api/schedules_with_limit?start_timestamp=${start}&end_timestamp=${end}`, { signal: controller.signal })
+            .then(parseJson)
+            .then((data) => {
+                setSchedules(Array.isArray(data) ? data : [])
+                setError(null)
+                setLoadedKey(key)
             })
-            let groupName = vaktlag.name
-            let groupType = vaktlag.type
-            let groupPhone = vaktlag.phone
-
-            const isPartialCoverage = groupType.includes('Delvis dekning')
-            const isTemporary = groupType === 'Midlertidlig'
-
-            groups.push({
-                title: (
-                    <div
-                        className="groupsClickable"
-                        onMouseDown={(e) => {
-                            e.stopPropagation()
-                            updateGrpModal(!grpModalOpen, groupName, groupType, groupPhone)
-                        }}
-                        title={isPartialCoverage ? groupType : undefined}
-                    >
-                        <div className="sidebar-text">
-                            <Label>{groupTitle(groupName)}</Label>
-                            {isPartialCoverage && <div className="coverage-indicator">{groupType.match(/\(([^)]+)\)/)?.[1] || ''}</div>}
-                            {isTemporary && <div className="coverage-indicator">Midlertidig</div>}
-                        </div>
-                        <div className="sidebar-icon">
-                            <Information />
-                        </div>
-                    </div>
-                ),
-                id: vaktlag.id,
-                stackItems: vaktlag.type === 'Midlertidlig',
-                className: isPartialCoverage ? 'partial-coverage' : isTemporary ? 'temporary' : '',
+            .catch((e) => {
+                if (e.name === 'AbortError') return
+                setSchedules([])
+                setError('Kunne ikke hente vakter')
+                setLoadedKey(key)
             })
-        })
+        return () => controller.abort()
+    }, [range.start, range.end])
 
-    /*
-  --  Generating items (vaktplaner) from schedules -- 
-  */
+    const isLoading = loadedKey !== `${range.start}-${range.end}`
+    const showCurrent = !isLoading && !error && now >= range.start && now < range.end
+    const myGroupIds = useMemo(() => new Set((user?.groups ?? []).map((g) => g.id)), [user])
+    const myUserId = user?.id?.toUpperCase()
 
-    const itemList: any = itemData
-    const items: any = []
-    const itemTitle = (name: string) => {
-        return timeUnit === 'year' ? '' : name
-    }
+    const rows: Row[] = useMemo(() => {
+        if (!groups) return []
+        const rangeStart = range.start / 1000
+        const rangeEnd = range.end / 1000
+        const nowSec = now / 1000
+        const query = searchFilter.trim().toLowerCase()
 
-    const updateItemModal = (
-        modalstate: boolean,
-        name: string,
-        groupName: string,
-        description: string,
-        telephone: string,
-        startTime: string,
-        endTime: string,
-        groupId: string,
-        user: User,
-        schedule_id: string
-    ) => {
-        setItemModalOpen(modalstate)
-        setItemUserName(name)
-        setItemUser(user)
-        setItemGrpName(groupName)
-        setItemDescription(description)
-        setItemTelephone(telephone)
-        setItemStartTime(startTime)
-        setItemEndTime(endTime)
-        setItemGrpId(groupId)
-        setItemScheduleId(schedule_id)
-    }
+        const ordinaryByGroup = new Map<string, Schedules[]>()
+        schedules
+            .filter((s) => s.type === 'ordinær vakt')
+            .forEach((s) => ordinaryByGroup.set(s.group_id, [...(ordinaryByGroup.get(s.group_id) ?? []), s]))
 
-    itemList
-        .filter((vakt: Schedules) => vakt.type === 'ordinær vakt')
-        .map((itemObj: Schedules) => {
-            let itemColor = setGrpColor(groupColorList, itemObj.group_id)
-            let borderColor = setBorderColor(itemColor, theme === 'dark')
-            let textColor = setTextColor(itemColor, theme === 'dark')
-            let itemStart = date(itemObj.start_timestamp)
-            let itemEnd = date(itemObj.end_timestamp)
-            const tooltipText = `${itemObj.user.name} - ${itemObj.group.name}\n${formattedDate(itemStart)} - ${formattedDate(itemEnd)}`
-            items.push({
-                id: itemObj.id,
-                start_time: itemStart,
-                end_time: itemEnd,
-                title: (
-                    <span style={{ display: 'block', width: '100%', height: '100%' }} title={tooltipText}>
-                        <BodyShort>{itemTitle(itemObj.user.name)}</BodyShort>
-                    </span>
-                ),
-                group: itemObj.group_id,
-                itemProps: {
-                    onMouseDown: () => {
-                        updateItemModal(
-                            !itemModalOpen,
-                            itemObj.user.name,
-                            itemObj.group.name,
-                            itemObj.user.description,
-                            itemObj.group.phone,
-                            formattedDate(itemStart),
-                            formattedDate(itemEnd),
-                            itemObj.group_id,
-                            itemObj.user,
-                            itemObj.id
-                        )
-                    },
-
-                    style: {
-                        background: itemColor,
-                        color: textColor,
-                        borderColor: borderColor,
-                        borderWidth: '2.5px',
-                        fontSize: '12px',
-                        borderRadius: '20px',
-                    },
-                },
-            })
-
-            /*
-  --  Generating items (vaktplaner) from interruptions in schedules -- 
-  */
-
-            if (itemObj.vakter !== undefined) {
-                let itemInterruptions = itemObj.vakter.filter((vakt: Schedules) => ['bytte', 'bistand'].includes(vakt.type))
-
-                itemInterruptions.map((interruptionObj: Schedules) => {
-                    let interruptionColor = setInterruptionColor(groupColorList, interruptionObj.group_id, theme === 'dark')
-                    let textColor = setTextColor(interruptionColor, theme === 'dark')
-                    let borderColor = setBorderColor(interruptionColor, theme === 'dark')
-                    let interruptionStart = date(interruptionObj.start_timestamp)
-                    let interruptionEnd = date(interruptionObj.end_timestamp)
-                    const interruptionTooltip = `${interruptionObj.user.id === 'A123456' ? interruptionObj.group.phone : interruptionObj.user.name} - ${interruptionObj.group.name}\n${formattedDate(interruptionStart)} - ${formattedDate(interruptionEnd)}\n(${interruptionObj.type})`
-
-                    items.push({
-                        id: interruptionObj.id,
-                        start_time: interruptionStart,
-                        end_time: interruptionEnd,
-                        title: (
-                            <span style={{ display: 'block', width: '100%', height: '100%' }} title={interruptionTooltip}>
-                                <BodyShort>{interruptionObj.user.name}</BodyShort>
-                            </span>
-                        ),
-                        group: interruptionObj.group_id,
-                        itemProps: {
-                            //fjernet til innholdet i interruptions er likt som schedule
-                            onMouseDown: () => {
-                                updateItemModal(
-                                    !itemModalOpen,
-                                    interruptionObj.user.id === 'A123456' ? interruptionObj.group.phone : interruptionObj.user.name,
-                                    interruptionObj.group.name,
-                                    interruptionObj.user.description,
-                                    interruptionObj.group.phone,
-                                    formattedDate(interruptionStart),
-                                    formattedDate(interruptionEnd),
-                                    interruptionObj.group_id,
-                                    interruptionObj.user,
-                                    interruptionObj.id
-                                )
-                            },
-
-                            style: {
-                                background: interruptionColor,
-                                color: textColor,
-                                borderColor: borderColor,
-                                borderWidth: '2.5px',
-                                fontSize: '12px',
-                                borderRadius: '20px',
-                                maxWidth: '100%',
-                                overflow: 'hidden',
-                            },
-                        },
+        return [...groups]
+            .sort((a, b) => groupPriority(a.type) - groupPriority(b.type) || a.name.localeCompare(b.name))
+            .filter((g) => (typeFilter === 'midlertidig' ? g.type === 'Midlertidlig' : typeFilter === 'fast' ? g.type !== 'Midlertidlig' : true))
+            .filter((g) => !onlyMine || myGroupIds.has(g.id))
+            .map((group, index) => {
+                const coverage = parseCoverage(group.type)
+                const allBars = buildBars(ordinaryByGroup.get(group.id) ?? []).flatMap((bar) =>
+                    coverage
+                        ? coverageIntervals(coverage, bar.start, bar.end).map(([start, end], i) => ({ ...bar, key: `${bar.key}-c${i}`, start, end }))
+                        : [bar]
+                )
+                const current = allBars.find((b) => b.start <= nowSec && nowSec < b.end)
+                const bars = allBars.filter((b) => b.start < rangeEnd && b.end > rangeStart)
+                const lanes = assignLanes(bars, 0)
+                const color = colorPicker(index, isDarkMode)
+                const personColors = new Map<string, string>()
+                ;[...bars]
+                    .sort((a, b) => a.start - b.start)
+                    .forEach((b) => {
+                        if (!personColors.has(b.schedule.user_id))
+                            personColors.set(b.schedule.user_id, personShade(color, personColors.size, isDarkMode))
                     })
-                })
-            }
-        })
+                return { group, color, personColors, bars, coverage, lanes: Math.max(1, lanes), current }
+            })
+            .filter(
+                (row) =>
+                    !query ||
+                    row.group.name.toLowerCase().includes(query) ||
+                    row.bars.some((b) => displayName(b.schedule).toLowerCase().includes(query))
+            )
+    }, [groups, schedules, range, now, searchFilter, typeFilter, onlyMine, myGroupIds, isDarkMode])
 
-    /*
-  --  Returning timeline component -- 
-  */
-
-    const verticalLineClassNamesForTime = (timeStart: number, timeEnd: number) => {
-        const currentTimeStart = moment(timeStart)
-        const currentTimeEnd = moment(timeEnd)
-
-        let classes: string[] = []
-
-        // check for public holidays
-        for (let holiday of holidays) {
-            if (holiday.isSame(currentTimeStart, 'day') && holiday.isSame(currentTimeEnd, 'day')) {
-                classes.push('holiday')
-            }
+    const days = useMemo(() => {
+        const result: Array<{ start: number; end: number; date: moment.Moment; holiday?: string; weekend: boolean; today: boolean }> = []
+        for (let d = moment(range.start).startOf('day'); d.valueOf() < range.end; d = d.clone().add(1, 'day')) {
+            const date = d.clone()
+            result.push({
+                start: Math.max(date.valueOf(), range.start),
+                end: Math.min(date.clone().add(1, 'day').valueOf(), range.end),
+                date,
+                holiday: getHolidayName(date.toDate()),
+                weekend: date.isoWeekday() >= 6,
+                today: date.isSame(moment(now), 'day'),
+            })
         }
-        return classes
+        return result
+    }, [range, now])
+
+    const weeks = useMemo(() => {
+        const result: Array<{ week: number; start: number; end: number }> = []
+        days.forEach((d) => {
+            const last = result[result.length - 1]
+            if (last && last.week === d.date.isoWeek()) last.end = d.end
+            else result.push({ week: d.date.isoWeek(), start: d.start, end: d.end })
+        })
+        return result
+    }, [days])
+
+    if (schedules.length > 0 && schedules[0].user_id === PHONE_USER_ID && groups) return <Overview groups={groups} />
+
+    const span = range.end - range.start
+    const pct = (ms: number) => ((ms - range.start) / span) * 100
+    const pctSec = (sec: number) => pct(sec * 1000)
+    const query = searchFilter.trim().toLowerCase()
+    const nowVisible = now >= range.start && now < range.end
+    const dayFormat = mode === 'uke' ? 'ddd D.M' : mode === '2uker' ? 'dd D' : 'D'
+
+    const changeMode = (next: ViewMode) => {
+        setMode(next)
+        if (next !== 'egen') setRange(rangeFor(next, moment(range.start)))
     }
 
-    const format = 'DD.MM.YYYY'
-    const holidays = [
-        // 2022
-        moment('01.01.2022', format), // Lørdag 1. januar: 1. nyttårsdag
-        moment('10.04.2022', format), // Søndag 10. april: Palmesøndag
-        moment('14.04.2022', format), // Torsdag 14. april: Skjærtorsdag
-        moment('15.04.2022', format), // Fredag 15. april: Langfredag
-        moment('17.04.2022', format), // Søndag 17. april: 1. påskedag
-        moment('18.04.2022', format), // Mandag 18. april: 2. påskedag
-        moment('01.05.2022', format), // Søndag 1. mai: Offentlig høytidsdag
-        moment('17.05.2022', format), // Tirsdag 17. mai: Grunnlovsdag
-        moment('26.05.2022', format), // Torsdag 26. mai: Kristi Himmelfartsdag
-        moment('04.06.2022', format), // Lørdag 4. juni: 1. pinsedag
-        moment('05.06.2022', format), // Søndag 5. juni: 2. pinsedag
-        moment('25.12.2022', format), // Mandag 25. desember: 1. juledag
-        moment('26.12.2022', format), // Tirsdag 26. desember: 2. juledag
-        // 2023
-        moment('01.01.2023', format), // Søndag 1. januar: 1. nyttårsdag
-        moment('02.04.2023', format), // Søndag 2. april: Palmesøndag
-        moment('06.04.2023', format), // Torsdag 6. april: Skjærtorsdag
-        moment('07.04.2023', format), // Fredag 7. april: Langfredag
-        moment('09.04.2023', format), // Søndag 9. april: 1. påskedag
-        moment('10.04.2023', format), // Mandag 10. april: 2. påskedag
-        moment('01.05.2023', format), // Mandag 1. mai: Offentlig høytidsdag
-        moment('17.05.2023', format), // Onsdag 17. mai: Grunnlovsdag
-        moment('18.05.2023', format), // Torsdag 18. mai: Kristi Himmelfartsdag
-        moment('28.05.2023', format), // Søndag 28. mai: 1. pinsedag
-        moment('29.05.2023', format), // Mandag 29. mai: 2. pinsedag
-        moment('25.12.2023', format), // Mandag 25. desember: 1. juledag
-        moment('26.12.2023', format), // Tirsdag 26. desember: 2. juledag
-        // 2024
-        moment('01.01.2024', format), // Tirsdag 1. januar: 1. nyttårsdag
-        moment('24.03.2024', format), // Søndag 24. mars: Palmesøndag
-        moment('28.03.2024', format), // Torsdag 28. mars: Skjærtorsdag
-        moment('29.03.2024', format), // Fredag 29. mars: Langfredag
-        moment('31.03.2024', format), // Søndag 31. mars: 1. påskedag
-        moment('01.04.2024', format), // Mandag 1. april: 2. påskedag
-        moment('01.05.2024', format), // Onsdag 1. mai: Offentlig høytidsdag
-        moment('17.05.2024', format), // Fredag 17. mai: Grunnlovsdag
-        moment('09.05.2024', format), // Torsdag 9. mai: Kristi Himmelfartsdag
-        moment('19.05.2024', format), // Søndag 19. mai: 1. pinsedag
-        moment('20.05.2024', format), // Mandag 20. mai: 2. pinsedag
-        moment('25.12.2024', format), // Onsdag 25. desember: 1. juledag
-        moment('26.12.2024', format), // Torsdag 26. desember: 2. juledag
-        // Helligdager i 2025
-        moment('01.01.2025', format), // Onsdag 1. januar: 1. nyttårsdag
-        moment('13.04.2025', format), // Søndag 13. april: Palmesøndag
-        moment('17.04.2025', format), // Torsdag 17. april: Skjærtorsdag
-        moment('18.04.2025', format), // Fredag 18. april: Langfredag
-        moment('20.04.2025', format), // Søndag 20. april: 1. påskedag
-        moment('21.04.2025', format), // Mandag 21. april: 2. påskedag
-        moment('01.05.2025', format), // Torsdag 1. mai: Offentlig høytidsdag
-        moment('17.05.2025', format), // Lørdag 17. mai: Grunnlovsdag
-        moment('29.05.2025', format), // Torsdag 29. mai: Kristi Himmelfartsdag
-        moment('08.06.2025', format), // Søndag 8. juni: 1. pinsedag
-        moment('09.06.2025', format), // Mandag 9. juni: 2. pinsedag
-        moment('25.12.2025', format), // Torsdag 25. desember: 1. juledag
-        moment('26.12.2025', format), // Fredag 26. desember: 2. juledag
-        // Helligdager i 2026
-        moment('01.01.2026', format), // Torsdag 1. januar: 1. nyttårsdag
-        moment('29.03.2026', format), // Søndag 29. mars: Palmesøndag
-        moment('02.04.2026', format), // Torsdag 2. april: Skjærtorsdag
-        moment('03.04.2026', format), // Fredag 3. april: Langfredag
-        moment('05.04.2026', format), // Søndag 5. april: 1. påskedag
-        moment('06.04.2026', format), // Mandag 6. april: 2. påskedag
-        moment('01.05.2026', format), // Fredag 1. mai: Offentlig høytidsdag
-        moment('17.05.2026', format), // Søndag 17. mai: Grunnlovsdag
-        moment('14.05.2026', format), // Torsdag 14. mai: Kristi Himmelfartsdag
-        moment('24.05.2026', format), // Søndag 24. mai: 1. pinsedag
-        moment('25.05.2026', format), // Mandag 25. mai: 2. pinsedag
-        moment('25.12.2026', format), // Fredag 25. desember: 1. juledag
-        moment('26.12.2026', format), // Lørdag 26. desember: 2. juledag
-    ]
+    const renderBar = (bar: Bar, row: Row, offset: number) => {
+        const rangeStartSec = range.start / 1000
+        const rangeEndSec = range.end / 1000
+        const start = Math.max(bar.start, rangeStartSec)
+        const end = Math.min(bar.end, rangeEndSec)
+        const cutLeft = bar.start < rangeStartSec
+        const cutRight = bar.end > rangeEndSec
+        const name = displayName(bar.schedule)
+        const isMine = bar.schedule.user_id?.toUpperCase() === myUserId
+        const dimmed = !!query && !row.group.name.toLowerCase().includes(query) && !name.toLowerCase().includes(query)
+        const color = row.personColors.get(bar.schedule.user_id) ?? row.color
+        const tooltip = `${name} · ${formatTimestamp(bar.start)} – ${formatTimestamp(bar.end)}`
+        const radius = 'var(--ax-radius-8)'
+
+        return (
+            <Tooltip key={bar.key} content={tooltip}>
+                <button
+                    type="button"
+                    onClick={() => setSelectedBar(bar)}
+                    style={{
+                        position: 'absolute',
+                        left: `${pctSec(start)}%`,
+                        width: `${pctSec(end) - pctSec(start)}%`,
+                        top: offset + bar.lane * LANE_HEIGHT,
+                        height: LANE_HEIGHT - 6,
+                        minWidth: 6,
+                        boxSizing: 'border-box',
+                        display: 'flex',
+                        alignItems: 'center',
+                        gap: 'var(--ax-space-4)',
+                        padding: '0 var(--ax-space-8)',
+                        overflow: 'hidden',
+                        whiteSpace: 'nowrap',
+                        cursor: 'pointer',
+                        font: 'inherit',
+                        fontSize: 'var(--ax-font-size-small)',
+                        textAlign: 'left',
+                        background: color,
+                        color: setTextColor(color, isDarkMode),
+                        borderWidth: 1,
+                        borderColor: setBorderColor(color, isDarkMode),
+                        borderStyle: `solid ${cutRight ? 'dashed' : 'solid'} solid ${cutLeft ? 'dashed' : 'solid'}`,
+                        borderRadius: `${cutLeft ? 0 : radius} ${cutRight ? 0 : radius} ${cutRight ? 0 : radius} ${cutLeft ? 0 : radius}`,
+                        boxShadow: isMine ? 'inset 0 0 0 2px var(--ax-border-accent)' : undefined,
+                        opacity: dimmed ? 0.35 : 1,
+                        zIndex: 1,
+                    }}
+                >
+                    {cutLeft && <ChevronLeftIcon aria-hidden style={{ flexShrink: 0 }} />}
+                    <span style={{ fontWeight: isMine ? 600 : 400, overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                        {name}
+                        {isMine ? ' (deg)' : ''}
+                    </span>
+                    {cutRight && <ChevronRightIcon aria-hidden style={{ flexShrink: 0, marginLeft: 'auto' }} />}
+                </button>
+            </Tooltip>
+        )
+    }
+
+    const gridMinWidth = SIDEBAR_WIDTH + 560
+    const goToday = () => {
+        const next = mode === 'egen' ? 'uke' : mode
+        setMode(next)
+        setRange(rangeFor(next, moment()))
+    }
 
     return (
-        <div>
-            {itemData && itemData[0] && itemData[0].user_id === 'A123456' ? (
-                <Overview groups={groupsSorted} />
-            ) : (
-                <>
-                    <div
-                        style={{
-                            display: 'flex',
-                            justifyContent: 'space-between',
-                            gap: '20px',
-                            marginTop: '32px',
-                            marginBottom: '24px',
-                            alignItems: 'flex-end',
-                            flexWrap: 'wrap',
-                        }}
-                    >
-                        <div style={{ display: 'flex', gap: '12px', alignItems: 'flex-end' }}>
-                            <form style={{ width: '200px', minWidth: '200px', maxWidth: '300px' }}>
-                                <Search
-                                    label="Søk etter vaktlag"
-                                    hideLabel={false}
-                                    variant="simple"
-                                    size="small"
-                                    onChange={(text) => setSearchFilter(text)}
-                                />
-                            </form>
-                            <ToggleGroup
-                                value={vaktlagTypeFilter}
-                                onChange={(val) => setVaktlagTypeFilter(val as 'alle' | 'midlertidig' | 'fast')}
+        <div style={{ marginTop: 'var(--ax-space-24)' }}>
+            <Box
+                background="raised"
+                borderColor="neutral-subtle"
+                borderWidth="1"
+                borderRadius="12"
+                padding="space-12"
+                style={{ marginBottom: 'var(--ax-space-12)' }}
+            >
+                <HStack justify="space-between" align="center" gap="space-12" wrap>
+                    <HStack gap="space-8" align="center" wrap={false}>
+                        <HStack gap="space-2" wrap={false}>
+                            <Button
                                 size="small"
-                                label="Vakttype"
+                                variant="tertiary"
+                                data-color="neutral"
+                                icon={<ChevronLeftIcon title="Forrige periode" />}
+                                onClick={() => setRange(shiftRange(mode, range, -1))}
+                            />
+                            <Button size="small" variant="secondary" data-color="neutral" onClick={goToday}>
+                                I dag
+                            </Button>
+                            <Button
+                                size="small"
+                                variant="tertiary"
+                                data-color="neutral"
+                                icon={<ChevronRightIcon title="Neste periode" />}
+                                onClick={() => setRange(shiftRange(mode, range, 1))}
+                            />
+                        </HStack>
+                        <Heading level="2" size="small" aria-live="polite" style={{ whiteSpace: 'nowrap' }}>
+                            {rangeTitle(range)}
+                        </Heading>
+                        {isLoading && <Loader size="small" title="Henter vakter" />}
+                    </HStack>
+
+                    <HStack gap="space-8" align="center" wrap>
+                        <ToggleGroup value={mode} onChange={(v) => changeMode(v as ViewMode)} size="small" aria-label="Visning">
+                            <ToggleGroup.Item value="uke" label="Uke" />
+                            <ToggleGroup.Item value="2uker" label="2 uker" />
+                            <ToggleGroup.Item value="maned" label="Måned" />
+                            {mode === 'egen' && <ToggleGroup.Item value="egen" label="Egendefinert" />}
+                        </ToggleGroup>
+                        <PeriodPicker
+                            range={range}
+                            onChange={(next) => {
+                                setMode('egen')
+                                setRange(next)
+                            }}
+                        />
+                    </HStack>
+                </HStack>
+
+                <HStack
+                    gap="space-12"
+                    align="center"
+                    wrap
+                    style={{
+                        marginTop: 'var(--ax-space-12)',
+                        paddingTop: 'var(--ax-space-12)',
+                        borderTop: '1px solid var(--ax-border-neutral-subtle)',
+                    }}
+                >
+                    <form role="search" style={{ width: 280 }} onSubmit={(e) => e.preventDefault()}>
+                        <Search
+                            label="Søk etter vaktlag eller person"
+                            hideLabel
+                            placeholder="Søk etter vaktlag eller person"
+                            variant="simple"
+                            size="small"
+                            onChange={setSearchFilter}
+                        />
+                    </form>
+                    <ToggleGroup value={typeFilter} onChange={(v) => setTypeFilter(v as TypeFilter)} size="small" aria-label="Vaktlagstype">
+                        <ToggleGroup.Item value="alle" label="Alle" />
+                        <ToggleGroup.Item value="fast" label="Faste" />
+                        <ToggleGroup.Item value="midlertidig" label="Midlertidige" />
+                    </ToggleGroup>
+                    <Switch size="small" checked={onlyMine} onChange={(e) => setOnlyMine(e.target.checked)}>
+                        Bare mine vaktlag
+                    </Switch>
+                </HStack>
+            </Box>
+
+            {error && (
+                <Alert variant="error" size="small" style={{ marginBottom: 'var(--ax-space-8)' }}>
+                    {error}
+                </Alert>
+            )}
+
+            {!groups ? (
+                <Loader size="large" title="Henter vaktlag" />
+            ) : (
+                <div
+                    style={{
+                        minWidth: gridMinWidth,
+                        overflow: 'clip',
+                        border: '1px solid var(--ax-border-neutral-subtle)',
+                        borderRadius: 'var(--ax-radius-8)',
+                        background: 'var(--ax-bg-default)',
+                    }}
+                >
+                    <div style={{ position: 'relative' }}>
+                        <div
+                            style={{
+                                position: 'sticky',
+                                top: 0,
+                                zIndex: 3,
+                                display: 'flex',
+                                background: 'var(--ax-bg-raised)',
+                                borderBottom: '1px solid var(--ax-border-neutral-subtle)',
+                            }}
+                        >
+                            <div
+                                style={{
+                                    width: SIDEBAR_WIDTH,
+                                    flexShrink: 0,
+                                    position: 'sticky',
+                                    left: 0,
+                                    zIndex: 1,
+                                    background: 'var(--ax-bg-raised)',
+                                    borderRight: '1px solid var(--ax-border-neutral-subtle)',
+                                    display: 'flex',
+                                    alignItems: 'end',
+                                    padding: 'var(--ax-space-8) var(--ax-space-12)',
+                                    boxSizing: 'border-box',
+                                }}
                             >
-                                <ToggleGroup.Item value="alle">Alle</ToggleGroup.Item>
-                                <ToggleGroup.Item value="fast">Faste</ToggleGroup.Item>
-                                <ToggleGroup.Item value="midlertidig">Midlertidige</ToggleGroup.Item>
-                            </ToggleGroup>
-                            {isLoading && <Loader variant="neutral" size="2xlarge" title="venter..." />}
+                                <BodyShort size="small" weight="semibold">
+                                    Vaktlag ({rows.length})
+                                </BodyShort>
+                            </div>
+                            <div style={{ flex: 1, position: 'relative', height: 52 }}>
+                                {weeks.map((w) => (
+                                    <Detail
+                                        key={`${w.week}-${w.start}`}
+                                        weight="semibold"
+                                        style={{
+                                            position: 'absolute',
+                                            top: 4,
+                                            left: `${pct(w.start)}%`,
+                                            width: `${pct(w.end) - pct(w.start)}%`,
+                                            paddingLeft: 'var(--ax-space-6)',
+                                            boxSizing: 'border-box',
+                                            borderLeft: '1px solid var(--ax-border-neutral-subtle)',
+                                            whiteSpace: 'nowrap',
+                                            overflow: 'hidden',
+                                        }}
+                                    >
+                                        Uke {w.week}
+                                    </Detail>
+                                ))}
+                                {days.map((d) => (
+                                    <Detail
+                                        key={d.start}
+                                        title={d.holiday}
+                                        style={{
+                                            position: 'absolute',
+                                            bottom: 4,
+                                            left: `${pct(d.start)}%`,
+                                            width: `${pct(d.end) - pct(d.start)}%`,
+                                            textAlign: 'center',
+                                            whiteSpace: 'nowrap',
+                                            overflow: 'hidden',
+                                            color: d.today
+                                                ? 'var(--ax-text-accent)'
+                                                : d.holiday || d.date.isoWeekday() === 7
+                                                  ? 'var(--ax-text-danger)'
+                                                  : 'var(--ax-text-neutral-subtle)',
+                                            fontWeight: d.today ? 700 : 400,
+                                        }}
+                                    >
+                                        {d.date.format(dayFormat)}
+                                    </Detail>
+                                ))}
+                            </div>
                         </div>
 
-                        <div style={{ display: 'flex', gap: '20px', alignItems: 'flex-end', flexWrap: 'wrap' }}>
-                            <DateRangePicker key={datePickerKey} onRangeSelected={handleRangeSelected} />
-
-                            <Button size="small" variant="secondary" onClick={() => setDatePickerKey((prev) => prev + 1)}>
-                                Nullstill
-                            </Button>
-
-                            <div className="timeframe-btns">
-                                <Button size="small" variant="secondary" onClick={() => handleTimeHeaderChange('week')}>
-                                    Uke
-                                </Button>
-                                <Button size="small" variant="secondary" onClick={() => handleTimeHeaderChange('month')}>
-                                    Måned
-                                </Button>
+                        <div style={{ position: 'relative' }}>
+                            <div
+                                aria-hidden
+                                style={{ position: 'absolute', top: 0, bottom: 0, left: SIDEBAR_WIDTH, right: 0, pointerEvents: 'none' }}
+                            >
+                                {days.map((d) => (
+                                    <div
+                                        key={d.start}
+                                        style={{
+                                            position: 'absolute',
+                                            top: 0,
+                                            bottom: 0,
+                                            left: `${pct(d.start)}%`,
+                                            width: `${pct(d.end) - pct(d.start)}%`,
+                                            borderLeft: '1px solid var(--ax-border-neutral-subtleA)',
+                                            background: d.today
+                                                ? 'var(--ax-bg-accent-soft)'
+                                                : d.weekend || d.holiday
+                                                  ? 'var(--ax-bg-neutral-softA)'
+                                                  : undefined,
+                                        }}
+                                    />
+                                ))}
+                                {nowVisible && (
+                                    <div
+                                        style={{
+                                            position: 'absolute',
+                                            top: 0,
+                                            bottom: 0,
+                                            left: `${pct(now)}%`,
+                                            width: 2,
+                                            marginLeft: -1,
+                                            background: 'var(--ax-border-danger-strong)',
+                                            zIndex: 2,
+                                        }}
+                                    />
+                                )}
                             </div>
 
-                            <HStack gap="space-2">
-                                <Button size="small" variant="secondary" onClick={() => onPrevClick()} icon={<Left />} />
-                                <Button size="small" variant="secondary" onClick={() => onNextClick()} icon={<Right />} />
-                            </HStack>
+                            {rows.length === 0 && <BodyShort style={{ padding: 'var(--ax-space-16)' }}>Ingen vaktlag matcher filteret.</BodyShort>}
+
+                            {rows.map((row) => {
+                                const typeLabel =
+                                    row.group.type === 'Midlertidlig'
+                                        ? 'Midlertidig'
+                                        : row.coverage
+                                          ? formatCoverage(row.coverage)
+                                          : row.group.type.match(/\(([^)]+)\)/)?.[1]
+                                const contentHeight = row.lanes * LANE_HEIGHT - 6
+                                const areaHeight = Math.max(contentHeight + ROW_PADDING * 2, MIN_ROW_HEIGHT)
+                                const offset = (areaHeight - contentHeight) / 2
+                                return (
+                                    <div key={row.group.id} style={{ display: 'flex', borderBottom: '1px solid var(--ax-border-neutral-subtleA)' }}>
+                                        <div
+                                            style={{
+                                                width: SIDEBAR_WIDTH,
+                                                flexShrink: 0,
+                                                position: 'sticky',
+                                                left: 0,
+                                                zIndex: 2,
+                                                background: 'var(--ax-bg-raised)',
+                                                borderRight: '1px solid var(--ax-border-neutral-subtle)',
+                                                borderLeft: `4px solid ${row.color}`,
+                                                padding: 'var(--ax-space-6) var(--ax-space-12)',
+                                                boxSizing: 'border-box',
+                                                display: 'flex',
+                                                flexDirection: 'column',
+                                                justifyContent: 'center',
+                                                gap: 2,
+                                            }}
+                                        >
+                                            <Button
+                                                size="xsmall"
+                                                variant="tertiary"
+                                                onClick={() => setSelectedGroup(row.group)}
+                                                icon={<InformationSquareIcon aria-hidden />}
+                                                iconPosition="right"
+                                                style={{
+                                                    maxWidth: '100%',
+                                                    justifyContent: 'flex-start',
+                                                    overflow: 'hidden',
+                                                    alignSelf: 'flex-start',
+                                                }}
+                                            >
+                                                <span
+                                                    style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', display: 'block' }}
+                                                >
+                                                    {row.group.name}
+                                                </span>
+                                            </Button>
+                                            <HStack gap="space-6" align="center" style={{ paddingLeft: 'var(--ax-space-8)' }}>
+                                                {showCurrent && (
+                                                    <Detail style={{ color: 'var(--ax-text-neutral-subtle)' }}>
+                                                        {row.current
+                                                            ? `Nå: ${displayName(row.current.schedule)}`
+                                                            : row.coverage
+                                                              ? 'Utenfor vakttid nå'
+                                                              : 'Ingen på vakt nå'}
+                                                    </Detail>
+                                                )}
+                                                {typeLabel && (
+                                                    <Tag
+                                                        size="xsmall"
+                                                        variant="outline"
+                                                        data-color={row.group.type === 'Midlertidlig' ? 'meta-purple' : 'neutral'}
+                                                    >
+                                                        {typeLabel}
+                                                    </Tag>
+                                                )}
+                                            </HStack>
+                                        </div>
+                                        <div style={{ position: 'relative', flex: 1, height: areaHeight, alignSelf: 'center' }}>
+                                            {row.bars.map((bar) => renderBar(bar, row, offset))}
+                                        </div>
+                                    </div>
+                                )
+                            })}
                         </div>
                     </div>
+                </div>
+            )}
 
-                    <Timeline
-                        groups={groups}
-                        items={items}
-                        traditionalZoom={true}
-                        sidebarContent="Vaktlag"
-                        itemHeightRatio={0.8}
-                        sidebarWidth={240}
-                        lineHeight={45}
-                        canMove={false}
-                        buffer={1}
-                        visibleTimeStart={visibleTimeStart}
-                        visibleTimeEnd={visibleTimeEnd}
-                        onTimeChange={handleTimeChange}
-                        verticalLineClassNamesForTime={verticalLineClassNamesForTime}
-                    >
-                        <TimelineHeaders className="sticky">
-                            <SidebarHeader>
-                                {({ getRootProps }) => {
-                                    return (
-                                        <div {...getRootProps()}>
-                                            <div className="sidebar-header-text">Vaktlag:</div>
-                                        </div>
-                                    )
-                                }}
-                            </SidebarHeader>
-                            <DateHeader unit="primaryHeader" />
-                            <CustomMarker date={today}>
-                                {/* custom renderer for this marker */}
-                                {({ styles, date }) => {
-                                    const customStyles = {
-                                        ...styles,
-                                        backgroundColor: 'red',
-                                        width: '10px',
-                                        zindex: '100',
-                                    }
-                                    return <div style={customStyles} />
-                                }}
-                            </CustomMarker>
-                            <CursorMarker />
-                            <DateHeader unit="day" />
-                        </TimelineHeaders>
-                    </Timeline>
-                    {grpModalOpen && (
-                        <GroupDetailsModal
-                            handleClose={() => setGrpModalOpen(false)}
-                            groupName={grpName}
-                            groupType={grpType}
-                            groupTelephone={grpPhone}
-                        />
-                    )}
-                    {itemModalOpen && (
-                        <ItemDetailsModal
-                            handleClose={() => setItemModalOpen(false)}
-                            userName={itemUserName}
-                            groupName={itemGrpName}
-                            description={itemDescription}
-                            telephone={itemTelephone}
-                            startTime={itemStartTime}
-                            endTime={itemEndTime}
-                            canEdit={user.id.toUpperCase() === itemUser!.id ? true : false}
-                            user={itemUser!}
-                            schedule_id={itemScheduleId}
-                        />
-                    )}
-                </>
+            <Legend />
+
+            {selectedGroup && (
+                <GroupDetailsModal
+                    handleClose={() => setSelectedGroup(null)}
+                    groupName={selectedGroup.name}
+                    groupType={selectedGroup.type}
+                    groupTelephone={selectedGroup.phone}
+                />
+            )}
+            {selectedBar && (
+                <ItemDetailsModal
+                    handleClose={() => setSelectedBar(null)}
+                    userName={displayName(selectedBar.schedule)}
+                    groupName={selectedBar.schedule.group.name}
+                    description={selectedBar.schedule.user.description}
+                    telephone={selectedBar.schedule.group.phone}
+                    startTime={formatTimestamp(selectedBar.start)}
+                    endTime={formatTimestamp(selectedBar.end)}
+                    canEdit={user.id.toUpperCase() === selectedBar.schedule.user.id}
+                    user={selectedBar.schedule.user}
+                    schedule_id={selectedBar.schedule.id}
+                />
             )}
         </div>
     )
 }
+
 export default VaktorTimeline

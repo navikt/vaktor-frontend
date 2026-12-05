@@ -7,8 +7,9 @@
     "build": "next build",
     "start": "next start",
     "lint": "eslint .",
-    "format": "npx prettier --write .",
-    "prepare": "husky install"
+    "format": "prettier --write .",
+    "prepare": "husky",
+    "typecheck": "tsc --noEmit"
   },
   "dependencies": {
     "@dnd-kit/core": "^6.3.1",
@@ -41,6 +42,14 @@
     "eslint": "9.39.2",
     "eslint-config-next": "16.1.6",
     "husky": "^9.1.7",
+    "lint-staged": "^17.6.3",
+    "prettier": "3.10.2",
     "typescript": "5.9.3"
+  },
+  "lint-staged": {
+    "*.{js,jsx,ts,tsx}": [
+      "prettier --write",
+      "eslint --no-warn-ignored"
+    ]
   }
 }

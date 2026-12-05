@@ -49,6 +49,82 @@ nav .logo {
   align-items: center;
 }
 
+nav.festive {
+  padding-top: var(--ax-space-28);
+}
+
+.christmas-lights {
+  position: absolute;
+  top: -2px;
+  left: var(--ax-space-12);
+  right: var(--ax-space-12);
+  height: 28px;
+  display: flex;
+  pointer-events: none;
+  z-index: 1;
+}
+
+.christmas-lights__segment {
+  position: relative;
+  flex: 1;
+}
+
+.christmas-lights__wire {
+  position: absolute;
+  inset: 0 0 auto 0;
+  width: 100%;
+  height: 16px;
+  overflow: visible;
+}
+
+.christmas-lights__wire path {
+  fill: none;
+  stroke: var(--ax-border-neutral);
+  stroke-width: 1.5;
+  vector-effect: non-scaling-stroke;
+}
+
+.christmas-lights__bulb {
+  position: absolute;
+  top: 8px;
+  left: 50%;
+  width: 8px;
+  height: 13px;
+  margin-left: -4px;
+  border-radius: 50% 50% 50% 50% / 60% 60% 40% 40%;
+  background: currentColor;
+  box-shadow: 0 0 6px 1px currentColor;
+  animation: christmas-twinkle 1.8s ease-in-out infinite alternate;
+}
+
+.christmas-lights__bulb::before {
+  content: '';
+  position: absolute;
+  top: -3px;
+  left: 1.5px;
+  width: 5px;
+  height: 4px;
+  border-radius: 1px;
+  background: var(--ax-border-neutral-strong);
+}
+
+@keyframes christmas-twinkle {
+  from {
+    opacity: 1;
+    box-shadow: 0 0 8px 2px currentColor;
+  }
+  to {
+    opacity: 0.45;
+    box-shadow: 0 0 2px 0 currentColor;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .christmas-lights__bulb {
+    animation: none;
+  }
+}
+
 .topHeader {
   margin-left: 20px;
 }

@@ -1,12 +1,14 @@
-import { Button, Table, useMonthpicker, MonthPicker, Search, Select, Loader, Timeline, TimelinePeriodProps } from '@navikt/ds-react'
+import { Button, Table, useMonthpicker, MonthPicker, Search, Select, Loader } from '@navikt/ds-react'
 import { useEffect, useState } from 'react'
 import { Schedules, Vaktlag } from '../types/types'
 import moment from 'moment'
 import ScheduleModal from './ScheduleModal'
 import ScheduleChanges from './utils/ScheduleChanges'
 import { useAuth } from '../context/AuthContext'
+import ScheduleTimeline from './utils/ScheduleTimeline'
+import RemainingVaktTime from './utils/RemainingVaktTime'
 import { useTheme } from '../context/ThemeContext'
-import { CalendarIcon, Buildings3Icon, FirstAidKitIcon, RecycleIcon, WaitingRoomIcon } from '@navikt/aksel-icons'
+import { CalendarIcon } from '@navikt/aksel-icons'
 
 interface UpdateScheduleProps {
     selectedVaktlag: string
@@ -27,7 +29,9 @@ const UpdateSchedule = ({ selectedVaktlag, setSelectedVaktlag }: UpdateScheduleP
 
     const today = new Date()
     const fromDate = moment('Oct 01 2022', 'MMM DD YYYY').toDate()
-    const toDate = moment(today.getFullYear() + 2, 'YYYY').endOf('year').toDate() // December 31, 20XX
+    const toDate = moment(today.getFullYear() + 2, 'YYYY')
+        .endOf('year')
+        .toDate() // December 31, 20XX
     const defaultSelected = moment().locale('en-GB').startOf('month').toDate()
 
     const { monthpickerProps, inputProps, selectedMonth } = useMonthpicker({
@@ -35,138 +39,6 @@ const UpdateSchedule = ({ selectedVaktlag, setSelectedVaktlag }: UpdateScheduleP
         toDate,
         defaultSelected,
     })
-
-    const TimeLine = ({ schedules }: { schedules: Schedules[] }) => {
-        if (!schedules || schedules.length === 0) {
-            return null
-        }
-
-        const vakter: TimelinePeriodProps[] = schedules
-            .filter((s) => s.type === 'ordinær vakt')
-            .map((schedule) => ({
-                start: new Date(Number(schedule.start_timestamp) * 1000),
-                end: new Date(Number(schedule.end_timestamp) * 1000),
-                status: 'success',
-                icon: <WaitingRoomIcon aria-hidden />,
-                statusLabel: 'Vakt',
-                children: (
-                    <div>
-                        <b>{schedule.user.name}</b>
-                        <br />
-                        Start:{' '}
-                        {new Date(schedule.start_timestamp * 1000).toLocaleString('no-NB', {
-                            day: '2-digit',
-                            month: '2-digit',
-                            year: 'numeric',
-                            hour: '2-digit',
-                            minute: '2-digit',
-                        })}
-                        <br />
-                        Slutt:{' '}
-                        {new Date(schedule.end_timestamp * 1000).toLocaleString('no-NB', {
-                            day: '2-digit',
-                            month: '2-digit',
-                            year: 'numeric',
-                            hour: '2-digit',
-                            minute: '2-digit',
-                        })}
-                    </div>
-                ),
-            }))
-
-        const vaktbistand: TimelinePeriodProps[] = schedules
-            .filter((s) => s.type === 'bistand')
-            .map((change) => ({
-                start: new Date(change.start_timestamp * 1000),
-                end: new Date(change.end_timestamp * 1000),
-                status: 'info',
-                icon: <FirstAidKitIcon aria-hidden />,
-                statusLabel: 'Bistand',
-                children: (
-                    <div>
-                        <b>{change.user.name}</b> <br />
-                        Start:{' '}
-                        {new Date(change.start_timestamp * 1000).toLocaleString('no-NB', {
-                            day: '2-digit',
-                            month: '2-digit',
-                            year: 'numeric',
-                            hour: '2-digit',
-                            minute: '2-digit',
-                        })}
-                        <br />
-                        Slutt:{' '}
-                        {new Date(change.end_timestamp * 1000).toLocaleString('no-NB', {
-                            day: '2-digit',
-                            month: '2-digit',
-                            year: 'numeric',
-                            hour: '2-digit',
-                            minute: '2-digit',
-                        })}
-                    </div>
-                ),
-            }))
-
-        const vaktbytter: TimelinePeriodProps[] = schedules
-            .filter((s) => s.type === 'bytte')
-            .map((change) => ({
-                start: new Date(Number(change.start_timestamp) * 1000),
-                end: new Date(Number(change.end_timestamp) * 1000),
-                status: 'warning',
-                icon: <RecycleIcon aria-hidden />,
-                statusLabel: 'Bytte',
-                children: (
-                    <div>
-                        <b>{change.user.name}</b>
-                        <br />
-                        Start:{' '}
-                        {new Date(change.start_timestamp * 1000).toLocaleString('no-NB', {
-                            day: '2-digit',
-                            month: '2-digit',
-                            year: 'numeric',
-                            hour: '2-digit',
-                            minute: '2-digit',
-                        })}
-                        <br />
-                        Slutt:{' '}
-                        {new Date(change.end_timestamp * 1000).toLocaleString('no-NB', {
-                            day: '2-digit',
-                            month: '2-digit',
-                            year: 'numeric',
-                            hour: '2-digit',
-                            minute: '2-digit',
-                        })}
-                    </div>
-                ),
-            }))
-
-        return (
-            <div className="min-w-[800px]">
-                <Timeline>
-                    <Timeline.Row label="Vakter" icon={<Buildings3Icon aria-hidden />}>
-                        {vakter.map((p, i) => (
-                            <Timeline.Period key={i} start={p.start} end={p.end} status={p.status} icon={p.icon} statusLabel={p.statusLabel}>
-                                {p.children ?? null}
-                            </Timeline.Period>
-                        ))}
-                    </Timeline.Row>
-                    <Timeline.Row label="Bistand" icon={<FirstAidKitIcon aria-hidden />}>
-                        {vaktbistand.map((p, i) => (
-                            <Timeline.Period key={i} start={p.start} end={p.end} status={p.status} icon={p.icon} statusLabel={p.statusLabel}>
-                                {p.children ?? null}
-                            </Timeline.Period>
-                        ))}
-                    </Timeline.Row>
-                    <Timeline.Row label="Bytter" icon={<RecycleIcon aria-hidden />}>
-                        {vaktbytter.map((p, i) => (
-                            <Timeline.Period key={i} start={p.start} end={p.end} status={p.status} icon={p.icon} statusLabel={p.statusLabel}>
-                                {p.children ?? null}
-                            </Timeline.Period>
-                        ))}
-                    </Timeline.Row>
-                </Timeline>
-            </div>
-        )
-    }
 
     function getMonthTimestamps(currentMonth: Date) {
         const year = currentMonth.getFullYear()
@@ -330,7 +202,7 @@ const UpdateSchedule = ({ selectedVaktlag, setSelectedVaktlag }: UpdateScheduleP
 
                 <div style={{ marginBottom: '3vh' }}>
                     {selectedMonth && (
-                        <TimeLine
+                        <ScheduleTimeline
                             schedules={scheduleData.filter(
                                 (schedule: Schedules) =>
                                     schedule.start_timestamp !== null &&
@@ -410,6 +282,7 @@ const UpdateSchedule = ({ selectedVaktlag, setSelectedVaktlag }: UpdateScheduleP
                                                 minute: '2-digit',
                                             })}
                                             <br />
+                                            <RemainingVaktTime schedule={schedule} />
                                             {loading ? (
                                                 <div>
                                                     <Loader />
