@@ -1,10 +1,8 @@
 import type { NextPage } from 'next'
 import moment from 'moment'
 import 'moment/locale/nb'
-import { GuidePanel } from '@navikt/ds-react'
 import { useAuth } from '../context/AuthContext'
 import DineVakter from '../components/DineVakter'
-import NextDeadlineBox from '../components/utils/NextDeadlineBox'
 import { hasAnyRole } from '../utils/roles'
 
 const Home: NextPage = () => {
@@ -15,19 +13,7 @@ const Home: NextPage = () => {
 
     if (hasAccess) {
         return (
-            <div className="Container" style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', width: '100%' }}>
-                <div className="AdminGuideContainer">
-                    <GuidePanel className="AdminGuidePanel">
-                        <div style={{ display: 'flex', gap: '2rem', alignItems: 'center', width: '100%', textAlign: 'left' }}>
-                            <p style={{ flex: '1 1 0', margin: 0 }}>
-                                Under er listen over perioder du er registrert med bereskapsvakt som du må ta stilling til.{' '}
-                            </p>
-                            <div style={{ flex: '1 1 0' }}>
-                                <NextDeadlineBox />
-                            </div>
-                        </div>
-                    </GuidePanel>
-                </div>
+            <div style={{ width: '100%' }}>
                 <DineVakter />
             </div>
         )

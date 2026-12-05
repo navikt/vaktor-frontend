@@ -51,6 +51,11 @@ type Props = {
     admin?: AdminActions
     showCost?: boolean
     emptyState?: ReactNode
+    highlightGroup?: (groupKey: string) => boolean
+    isMutedGroup?: (groupKey: string, schedules: Schedules[]) => boolean
+    isMutedRow?: (vakt: Schedules) => boolean
+    costLabel?: string
+    titleColumn?: { header: string; title: (vakt: Schedules) => ReactNode; subtitle: (vakt: Schedules) => ReactNode }
 }
 
 type Derived = {
@@ -80,10 +85,15 @@ const AvstemmingBoard = ({
     admin,
     showCost = true,
     emptyState,
+    titleColumn,
+    highlightGroup,
+    isMutedGroup,
+    isMutedRow,
+    costLabel = 'Kostnad',
 }: Props) => {
     const [selectedId, setSelectedId] = useState<string | null>(null)
     const [tab, setTab] = useState<PanelTab>('oversikt')
-    const [collapsed, setCollapsed] = useState<Set<string>>(new Set())
+    const [toggled, setToggled] = useState<Set<string>>(new Set())
 
     const { derived, groupName, links } = useMemo(() => {
         const others = relationSchedules ?? vaktliste
@@ -162,7 +172,7 @@ const AvstemmingBoard = ({
         }
 
     const toggleGroup = (key: string) =>
-        setCollapsed((prev) => {
+        setToggled((prev) => {
             const next = new Set(prev)
             if (next.has(key)) next.delete(key)
             else next.add(key)
@@ -180,7 +190,8 @@ const AvstemmingBoard = ({
                     </Box>
                 )}
                 {groups.map(({ key, schedules }) => {
-                    const isOpen = !collapsed.has(key)
+                    const muted = isMutedGroup?.(key, schedules) ?? false
+                    const isOpen = muted ? toggled.has(key) : !toggled.has(key)
                     const koststeder = Array.from(new Set(schedules.map((s) => getCostSummary(s).koststed).filter(Boolean))) as string[]
                     const sum = schedules.reduce((acc, s) => acc + (getCostSummary(s).total ?? 0), 0)
                     const withChanges = schedules.filter((s) => derived.get(s.id)?.model.hasChanges).length
@@ -192,16 +203,25 @@ const AvstemmingBoard = ({
                     const firstRow = rowNumber
                     rowNumber += schedules.length
 
+                    const highlighted = highlightGroup?.(key) ?? false
                     return (
                         <Box
                             key={key || 'alle'}
                             background="raised"
-                            borderColor="neutral-subtle"
+                            borderColor={highlighted ? 'accent' : 'neutral-subtle'}
                             borderWidth="1"
                             borderRadius="12"
-                            style={{ overflow: 'hidden' }}
+                            style={{
+                                overflow: 'hidden',
+                                boxShadow: highlighted
+                                    ? '0 0 0 1px var(--ax-border-accent), 0 0 18px -2px color-mix(in srgb, var(--ax-border-accent) 55%, transparent)'
+                                    : undefined,
+                            }}
                         >
-                            <VStack gap="space-4" style={{ padding: 'var(--ax-space-12) var(--ax-space-16)' }}>
+                            <VStack
+                                gap="space-4"
+                                style={{ padding: 'var(--ax-space-12) var(--ax-space-16)', opacity: muted && !isOpen ? 0.6 : undefined }}
+                            >
                                 <HStack justify="space-between" align="center" gap="space-12" wrap={false}>
                                     <Button
                                         size="small"
@@ -268,7 +288,7 @@ const AvstemmingBoard = ({
                                                 <Table.HeaderCell scope="col" style={{ width: 40, paddingLeft: 'var(--ax-space-16)' }}>
                                                     #
                                                 </Table.HeaderCell>
-                                                <Table.HeaderCell scope="col">Navn</Table.HeaderCell>
+                                                <Table.HeaderCell scope="col">{titleColumn?.header ?? 'Navn'}</Table.HeaderCell>
                                                 <Table.HeaderCell scope="col">Periode</Table.HeaderCell>
                                                 <Table.HeaderCell scope="col" align="right">
                                                     Timer
@@ -276,7 +296,7 @@ const AvstemmingBoard = ({
                                                 <Table.HeaderCell scope="col">Status</Table.HeaderCell>
                                                 {showCost && (
                                                     <Table.HeaderCell scope="col" align="right">
-                                                        Kostnad
+                                                        {costLabel}
                                                     </Table.HeaderCell>
                                                 )}
                                                 <Table.HeaderCell aria-label="Varsler" style={{ width: 36 }} />
@@ -298,6 +318,7 @@ const AvstemmingBoard = ({
                                                 const endWeek = moment(realEnd * 1000).week()
                                                 const changeCount = d.model.bytter.length + d.model.bistand.length + d.model.overlaps.length
                                                 const select = () => setSelectedId(isSelected ? null : vakt.id)
+                                                const rowMuted = !isSelected && (isMutedRow?.(vakt) ?? false)
                                                 return (
                                                     <Table.Row
                                                         key={vakt.id}
@@ -311,7 +332,7 @@ const AvstemmingBoard = ({
                                                         ]
                                                             .filter(Boolean)
                                                             .join(' ')}
-                                                        style={{ cursor: 'pointer' }}
+                                                        style={{ cursor: 'pointer', opacity: rowMuted ? 0.55 : undefined }}
                                                     >
                                                         <Table.DataCell
                                                             style={{
@@ -355,7 +376,7 @@ const AvstemmingBoard = ({
                                                                         color: 'var(--ax-text-neutral)',
                                                                     }}
                                                                 >
-                                                                    {vakt.user.name}
+                                                                    {titleColumn ? titleColumn.title(vakt) : vakt.user.name}
                                                                 </button>
                                                                 {type === 'bytte' && (
                                                                     <Tag size="xsmall" variant="moderate" data-color="warning">
@@ -375,7 +396,9 @@ const AvstemmingBoard = ({
                                                                 {renderRowTags?.(vakt)}
                                                             </HStack>
                                                             <Detail style={{ color: 'var(--ax-text-neutral-subtle)' }}>
-                                                                {vakt.user.id.toUpperCase()} · {vakt.group.name}
+                                                                {titleColumn
+                                                                    ? titleColumn.subtitle(vakt)
+                                                                    : `${vakt.user.id.toUpperCase()} · ${vakt.group.name}`}
                                                             </Detail>
                                                         </Table.DataCell>
                                                         <Table.DataCell>
