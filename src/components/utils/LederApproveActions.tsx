@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { BodyShort, Button, Detail, HStack, Modal, VStack } from '@navikt/ds-react'
+import { Alert, BodyShort, Button, Detail, HStack, Modal, VStack } from '@navikt/ds-react'
 import { ArrowUndoIcon, CheckmarkIcon } from '@navikt/aksel-icons'
 import { Schedules, User } from '../../types/types'
 import { hasAnyRole, hasGlobalRole, hasRoleInGroup } from '../../utils/roles'
@@ -9,6 +9,7 @@ export type ApproveState = {
     canApprove: boolean
     canDisprove: boolean
     needsConfirm: boolean
+    onBehalfOf: 'vakthaver' | 'vaktsjef' | null
     label: string
     reason: string | null
 }
@@ -41,13 +42,26 @@ export const hasApprovalRole = (vakt: Schedules, user: User): boolean => {
     }
 }
 
+/**
+ * Godkjenning på vegne av noen andre, f.eks. ved sykdom eller annet fravær.
+ * Speiler backend (vaktor-plan approve_schedule): global personalleder og leveranseleder i vaktlaget
+ * kan godkjenne både vakthavers (status 0) og vaktsjefs (status 1) steg.
+ */
+export const canApproveOnBehalf = (vakt: Schedules, user: User): boolean => {
+    if (!canLeadSchedule(vakt, user)) return false
+    if (vakt.approve_level !== 0 && vakt.approve_level !== 1) return false
+    return hasGlobalRole(user, ['personalleder']) || hasRoleInGroup(user, vakt.group_id, ['leveranseleder'])
+}
+
 export const getApproveState = (vakt: Schedules, user: User): ApproveState => {
     const level = vakt.approve_level
     const isOwn = vakt.user_id.toLowerCase() === user.id.toLowerCase()
     const latest = vakt.cost.length > 0 ? vakt.cost[vakt.cost.length - 1] : undefined
     const hasKoststed = !!user.bdm_koststeder && !!latest && user.bdm_koststeder.includes(latest.koststed)
     const notFinished = vakt.end_timestamp > Date.now() / 1000
-    const hasRole = hasApprovalRole(vakt, user)
+    const isPrimary = hasApprovalRole(vakt, user)
+    const hasRole = isPrimary || canApproveOnBehalf(vakt, user)
+    const onBehalfOf = isOwn ? null : level === 0 ? 'vakthaver' : level === 1 && !isPrimary && hasRole ? 'vaktsjef' : null
 
     const reason = isOwn
         ? 'Du kan ikke godkjenne din egen vakt.'
@@ -67,7 +81,8 @@ export const getApproveState = (vakt: Schedules, user: User): ApproveState => {
         isOwn,
         canApprove: reason === null,
         canDisprove: !isOwn && level === 1 && hasRole,
-        needsConfirm: level === 0,
+        needsConfirm: onBehalfOf !== null,
+        onBehalfOf,
         label: level === 3 ? 'Til utbetaling' : 'Godkjenn',
         reason,
     }
@@ -89,12 +104,28 @@ const LederApproveActions = ({ vakt, user, loading, onApprove, onDisprove, compa
     const approve = () => (state.needsConfirm ? setConfirmOpen(true) : onApprove(vakt.id))
 
     const confirmModal = (
-        <Modal open={confirmOpen} onClose={() => setConfirmOpen(false)} width="small" header={{ heading: 'Godkjenn på vegne av vakthaver' }}>
+        <Modal
+            open={confirmOpen}
+            onClose={() => setConfirmOpen(false)}
+            width="small"
+            header={{ heading: `Godkjenn på vegne av ${state.onBehalfOf ?? 'vakthaver'}` }}
+        >
             <Modal.Body>
-                <BodyShort spacing>
-                    {vakt.user.name} · {vakt.group.name}
-                </BodyShort>
-                <BodyShort>Vakthaver har ikke godkjent perioden selv. Er du sikker på at du vil godkjenne på vegne av vakthaver?</BodyShort>
+                <VStack gap="space-12">
+                    <BodyShort weight="semibold">
+                        {vakt.user.name} · {vakt.group.name}
+                    </BodyShort>
+                    <BodyShort>
+                        {state.onBehalfOf === 'vaktsjef'
+                            ? 'Perioden venter på godkjenning fra vaktsjef i vaktlaget. Du er ikke vaktsjef her, så du godkjenner på vegne av vaktsjef. Perioden sendes deretter til utregning.'
+                            : 'Vakthaver har ikke godkjent perioden selv. Du godkjenner på vegne av vakthaver.'}
+                    </BodyShort>
+                    <Alert variant="warning" size="small">
+                        Bruk dette bare når {state.onBehalfOf ?? 'vakthaver'} ikke kan godkjenne selv, for eksempel ved sykdom eller annet fravær.
+                        Godkjenningen registreres på deg.
+                    </Alert>
+                    <BodyShort>Er du sikker på at du vil godkjenne på vegne av {state.onBehalfOf ?? 'vakthaver'}?</BodyShort>
+                </VStack>
             </Modal.Body>
             <Modal.Footer>
                 <Button
@@ -104,7 +135,7 @@ const LederApproveActions = ({ vakt, user, loading, onApprove, onDisprove, compa
                         setConfirmOpen(false)
                     }}
                 >
-                    Godkjenn
+                    Ja, godkjenn på vegne av {state.onBehalfOf ?? 'vakthaver'}
                 </Button>
                 <Button variant="tertiary" onClick={() => setConfirmOpen(false)} disabled={loading}>
                     Avbryt
@@ -124,7 +155,8 @@ const LederApproveActions = ({ vakt, user, loading, onApprove, onDisprove, compa
                     icon={<CheckmarkIcon aria-hidden />}
                     loading={loading}
                     onClick={approve}
-                    aria-label={`${state.label}: ${vakt.user.name}`}
+                    aria-label={`${state.label}${state.onBehalfOf ? ` på vegne av ${state.onBehalfOf}` : ''}: ${vakt.user.name}`}
+                    title={state.onBehalfOf ? `Godkjenn på vegne av ${state.onBehalfOf}` : undefined}
                 >
                     {state.label}
                 </Button>
@@ -138,8 +170,15 @@ const LederApproveActions = ({ vakt, user, loading, onApprove, onDisprove, compa
             {(state.canApprove || state.canDisprove) && (
                 <HStack gap="space-8" wrap>
                     {state.canApprove && (
-                        <Button size="small" data-color="success" icon={<CheckmarkIcon aria-hidden />} loading={loading} onClick={approve}>
-                            {state.label}
+                        <Button
+                            size="small"
+                            variant={state.onBehalfOf ? 'secondary' : 'primary'}
+                            data-color="success"
+                            icon={<CheckmarkIcon aria-hidden />}
+                            loading={loading}
+                            onClick={approve}
+                        >
+                            {state.onBehalfOf ? `Godkjenn på vegne av ${state.onBehalfOf}` : state.label}
                         </Button>
                     )}
                     {state.canDisprove && (
@@ -157,8 +196,12 @@ const LederApproveActions = ({ vakt, user, loading, onApprove, onDisprove, compa
                 </HStack>
             )}
             {state.reason && <Detail style={{ color: 'var(--ax-text-neutral-subtle)' }}>{state.reason}</Detail>}
-            {state.needsConfirm && state.canApprove && (
-                <Detail style={{ color: 'var(--ax-text-neutral-subtle)' }}>Vakthaver har ikke godkjent selv.</Detail>
+            {state.canApprove && state.onBehalfOf && (
+                <Detail style={{ color: 'var(--ax-text-neutral-subtle)' }}>
+                    {state.onBehalfOf === 'vaktsjef'
+                        ? 'Du er ikke vaktsjef i vaktlaget. Kan brukes ved sykdom eller annet fravær.'
+                        : 'Vakthaver har ikke godkjent selv.'}
+                </Detail>
             )}
             {confirmModal}
         </VStack>

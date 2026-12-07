@@ -29,7 +29,7 @@ import {
 import { useAuth } from '../context/AuthContext'
 import { useTheme } from '../context/ThemeContext'
 import { Schedules } from '../types/types'
-import { hasAnyRole, hasRoleInGroup } from '../utils/roles'
+import { hasAnyRole, hasGlobalRole, hasRoleInGroup } from '../utils/roles'
 import { getCostSummary, WAITING_FOR_CALCULATION } from '../utils/avstemming'
 import ErrorModal from './utils/ErrorModal'
 import ScheduleTimeline from './utils/ScheduleTimeline'
@@ -207,6 +207,7 @@ const AdminLeder = ({}) => {
         if (hasAnyRole(user, ['bdm']) && schedule.approve_level <= 3) return true
         if (hasRoleInGroup(user, schedule.group_id, ['vaktsjef']) && schedule.approve_level <= 1) return true
         if (hasRoleInGroup(user, schedule.group_id, ['leveranseleder']) && schedule.approve_level <= 1) return true
+        if (hasGlobalRole(user, ['personalleder']) && schedule.approve_level <= 1) return true
         return false
     }
 
@@ -262,7 +263,10 @@ const AdminLeder = ({}) => {
             (a, b) => monthKeyOf(b).localeCompare(monthKeyOf(a)) || a.group.name.localeCompare(b.group.name) || a.start_timestamp - b.start_timestamp
         )
     const sortedVakter = sortList(listeAvVakter)
-    const approvableVakter = sortedVakter.filter((s) => getApproveState(s, user).canApprove)
+    const approvableVakter = sortedVakter.filter((s) => {
+        const state = getApproveState(s, user)
+        return state.canApprove && state.onBehalfOf !== 'vaktsjef'
+    })
     const historicalVakter = sortedVakter.filter((s) => isHistoricalMonth(monthKeyOf(s)))
 
     const bulkCandidates = (schedules: Schedules[]) => {
