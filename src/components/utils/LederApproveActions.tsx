@@ -107,6 +107,7 @@ const LederApproveActions = ({ vakt, user, loading, onApprove, onDisprove, compa
         <Modal
             open={confirmOpen}
             onClose={() => setConfirmOpen(false)}
+            portal
             width="small"
             header={{ heading: `Godkjenn på vegne av ${state.onBehalfOf ?? 'vakthaver'}` }}
         >

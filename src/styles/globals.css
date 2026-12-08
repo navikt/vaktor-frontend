@@ -268,3 +268,39 @@ nav.festive {
     animation: none;
   }
 }
+
+@keyframes on-duty-pulse {
+  0% {
+    box-shadow: 0 0 0 0 color-mix(in srgb, var(--ax-bg-success-strong) 60%, transparent);
+  }
+  70% {
+    box-shadow: 0 0 0 8px transparent;
+  }
+  100% {
+    box-shadow: 0 0 0 0 transparent;
+  }
+}
+
+.on-duty-pulse {
+  animation: on-duty-pulse 2s ease-out infinite;
+}
+
+.vakt-card--highlight {
+  animation: vakt-card-flash 1.6s ease-out;
+}
+
+@keyframes vakt-card-flash {
+  0% {
+    box-shadow: 0 0 0 3px var(--ax-border-accent);
+  }
+  100% {
+    box-shadow: 0 0 0 1px var(--ax-border-accent);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .on-duty-pulse,
+  .vakt-card--highlight {
+    animation: none;
+  }
+}
