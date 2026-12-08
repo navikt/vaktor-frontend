@@ -57,11 +57,15 @@ const readSession = (): { month?: string; onlyMine?: boolean } => {
     }
 }
 
-const fetchSchedules = (start: number, end: number): Promise<Schedules[]> =>
+/** Gir `null` ved feil, slik at en feilet henting ikke vises som en tom vaktplan. */
+const fetchSchedules = (start: number, end: number): Promise<Schedules[] | null> =>
     fetch(`/api/group_schedules_with_limit?start_timestamp=${start}&end_timestamp=${end}`)
-        .then((r) => (r.ok ? r.json() : []))
-        .then((data) => (Array.isArray(data) ? data : []))
-        .catch(() => [])
+        .then((r) => {
+            if (!r.ok) throw new Error(`HTTP ${r.status}`)
+            return r.json()
+        })
+        .then((data) => (Array.isArray(data) ? (data as Schedules[]) : null))
+        .catch(() => null)
 
 const isOrdinary = (s: Schedules) => s.type === 'ordinær vakt'
 const isBistand = (s: Schedules) => s.type === 'bistand' || s.type === 'bakvakt'
@@ -104,7 +108,7 @@ const VaktlagetsVakter = () => {
     const monthEnd = month.clone().add(1, 'month').unix()
 
     const requestKey = `${monthKey}|${reloadKey}`
-    const [monthData, setMonthData] = useState<{ key: string; schedules: Schedules[] } | null>(null)
+    const [monthData, setMonthData] = useState<{ key: string; schedules: Schedules[] | null } | null>(null)
     useEffect(() => {
         let active = true
         fetchSchedules(monthStart, monthEnd).then((schedules) => active && setMonthData({ key: requestKey, schedules }))
@@ -113,8 +117,9 @@ const VaktlagetsVakter = () => {
         }
     }, [monthStart, monthEnd, requestKey])
     const loading = monthData?.key !== requestKey
+    const monthFailed = !loading && monthData?.schedules === null
 
-    const [nowData, setNowData] = useState<{ key: number; schedules: Schedules[] } | null>(null)
+    const [nowData, setNowData] = useState<{ key: number; schedules: Schedules[] | null } | null>(null)
     useEffect(() => {
         let active = true
         const now = moment()
@@ -236,6 +241,7 @@ const VaktlagetsVakter = () => {
                     key={editing.id}
                     vakt={editing}
                     model={editingModel.model}
+                    bytter={editingModel.bytter}
                     ownerColor={colorFor(editing.user_id)}
                     colorFor={colorFor}
                     now={now}
@@ -314,7 +320,18 @@ const VaktlagetsVakter = () => {
                         </ActionMenu.Content>
                     </ActionMenu>
                 }
-                footer={<OnDutyNow schedules={nowSchedules} phone={phone} colorFor={colorFor} myId={myId} loading={!nowData} now={now} />}
+                footer={
+                    <OnDutyNow
+                        schedules={nowSchedules}
+                        phone={phone}
+                        colorFor={colorFor}
+                        myId={myId}
+                        loading={!nowData}
+                        failed={nowData?.schedules === null}
+                        onRetry={() => setReloadKey((k) => k + 1)}
+                        now={now}
+                    />
+                }
                 controls={
                     <>
                         <Select
@@ -429,6 +446,15 @@ const VaktlagetsVakter = () => {
                             <BodyShort>Henter vakter …</BodyShort>
                         </HStack>
                     </Box>
+                ) : monthFailed ? (
+                    <Alert variant="error" size="small">
+                        <VStack gap="space-8" align="start">
+                            <BodyShort>Klarte ikke å hente vaktene for {month.format('MMMM YYYY')}.</BodyShort>
+                            <Button size="small" variant="secondary" onClick={() => setReloadKey((k) => k + 1)}>
+                                Prøv igjen
+                            </Button>
+                        </VStack>
+                    </Alert>
                 ) : displayed.length === 0 ? (
                     <Box background="raised" borderColor="neutral-subtle" borderWidth="1" borderRadius="12" padding="space-24">
                         <VStack gap="space-8" align="start">

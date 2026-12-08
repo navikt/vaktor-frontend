@@ -7,7 +7,7 @@ import { statusLabel } from '../utils/StatusTag'
 import { ChangeModel, formatHours } from '../utils/VaktChanges'
 import ShiftBar from './ShiftBar'
 
-type Change = { schedule: Schedules; kind: 'bytte' | 'bistand' }
+type Change = { schedule: Schedules; kind: 'bytte' | 'bistand'; absorbed?: boolean }
 
 type Props = {
     vakt: Schedules
@@ -67,6 +67,7 @@ const ChangeRow = ({ change, myId, onDelete }: { change: Change; myId?: string; 
                 </BodyShort>
                 <Detail style={{ color: 'var(--ax-text-neutral-subtle)' }}>
                     {fmt(s.start_timestamp)} – {fmt(s.end_timestamp)}
+                    {change.absorbed ? ' · inngår nå i egen vakt' : ''}
                 </Detail>
             </div>
             <BodyShort size="small" weight="semibold" style={{ whiteSpace: 'nowrap', fontVariantNumeric: 'tabular-nums' }}>
@@ -122,8 +123,16 @@ const VaktCard = forwardRef<HTMLDivElement, Props>(
     ({ vakt, model, bytter, color, isMine, myId, highlighted, onAddChange, onDeleteChange, now, colorFor }, ref) => {
         const status = timeStatus(vakt.start_timestamp, vakt.end_timestamp, now)
         const locked = vakt.approve_level > 0
+        // Ta med alle registrerte bytter, også de som ikke lenger trekkes fra vakta (f.eks. når den som
+        // hadde byttet har overtatt hele vakta), slik at de fortsatt kan ses og slettes.
+        const childBytter = (vakt.vakter ?? []).filter((v) => v.type === 'bytte' && !bytter.some((b) => b.id === v.id))
         const changes: Change[] = [
             ...bytter.map((schedule) => ({ schedule, kind: 'bytte' as const })),
+            ...childBytter.map((schedule) => ({
+                schedule,
+                kind: 'bytte' as const,
+                absorbed: schedule.user_id?.toUpperCase() === vakt.user_id?.toUpperCase(),
+            })),
             ...(vakt.vakter ?? [])
                 .filter((v) => v.type === 'bistand' || v.type === 'bakvakt')
                 .map((schedule) => ({ schedule, kind: 'bistand' as const })),

@@ -33,9 +33,10 @@ export const dutyEndFor = (intervals: DutyInterval[], current: DutyInterval) => 
     return end
 }
 
+/** Sammenhengende intervaller for samme person er allerede slått sammen av `dutyEndFor`, så første intervall etter er neste vaktskifte. */
 export const nextDuty = (intervals: DutyInterval[], t: number, current?: DutyInterval) => {
     const from = current ? dutyEndFor(intervals, current) : t
-    return intervals.find((i) => i.start >= from && (!current || !sameUser(i.user, current.user)))
+    return intervals.find((i) => i.start >= from)
 }
 
 export const bistandAt = (schedules: Schedules[], t: number) => {

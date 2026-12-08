@@ -1,4 +1,4 @@
-import { BodyShort, CopyButton, Detail, HStack, Link, Tag, VStack } from '@navikt/ds-react'
+import { BodyShort, Button, CopyButton, Detail, HStack, Link, Tag, VStack } from '@navikt/ds-react'
 import { ArrowRightIcon, FirstAidKitIcon, PhoneIcon } from '@navikt/aksel-icons'
 import moment from 'moment'
 import { Schedules } from '../../types/types'
@@ -10,6 +10,8 @@ type Props = {
     colorFor: (userId: string) => string
     myId?: string
     loading: boolean
+    failed?: boolean
+    onRetry?: () => void
     now: number
 }
 
@@ -20,7 +22,7 @@ const Dot = ({ color }: { color: string }) => (
     <span aria-hidden style={{ width: 12, height: 12, borderRadius: '50%', background: color, flexShrink: 0, display: 'inline-block' }} />
 )
 
-const OnDutyNow = ({ schedules, phone, colorFor, myId, loading, now }: Props) => {
+const OnDutyNow = ({ schedules, phone, colorFor, myId, loading, failed, onRetry, now }: Props) => {
     const intervals = buildDutyIntervals(schedules)
     const current = dutyAt(intervals, now)
     const currentEnd = current ? dutyEndFor(intervals, current) : null
@@ -56,6 +58,15 @@ const OnDutyNow = ({ schedules, phone, colorFor, myId, loading, now }: Props) =>
                             </Detail>
                         )}
                     </>
+                ) : failed ? (
+                    <HStack gap="space-8" align="center" wrap={false}>
+                        <BodyShort style={{ color: 'var(--ax-text-danger)' }}>Klarte ikke å hente hvem som har vakt</BodyShort>
+                        {onRetry && (
+                            <Button size="xsmall" variant="tertiary" onClick={onRetry}>
+                                Prøv igjen
+                            </Button>
+                        )}
+                    </HStack>
                 ) : (
                     <BodyShort style={{ color: 'var(--ax-text-neutral-subtle)' }}>{loading ? 'Henter …' : 'Ingen på vakt akkurat nå'}</BodyShort>
                 )}

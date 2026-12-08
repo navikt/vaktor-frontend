@@ -60,6 +60,7 @@ const ACTIONS: { value: Action; label: string; description: string }[] = [
 type Props = {
     vakt: Schedules
     model: ChangeModel
+    bytter: Schedules[]
     ownerColor: string
     onClose: () => void
     onSaved: () => void
@@ -67,7 +68,7 @@ type Props = {
     colorFor: (userId: string) => string
 }
 
-const ChangeShiftModal = ({ vakt, model, ownerColor, onClose, onSaved, now, colorFor }: Props) => {
+const ChangeShiftModal = ({ vakt, model, bytter, ownerColor, onClose, onSaved, now, colorFor }: Props) => {
     const vs = vakt.start_timestamp
     const ve = vakt.end_timestamp
 
@@ -129,13 +130,32 @@ const ChangeShiftModal = ({ vakt, model, ownerColor, onClose, onSaved, now, colo
             ? `Tidsrommet må ligge innenfor vakta (${fmt(vs)} – ${fmt(ve)}).`
             : null
 
+    const overlapping = range && effectiveAction === 'bytte' ? model.bytter.filter((b) => b.start < range[1] && range[0] < b.end) : []
+
     const remainingAfter = range && effectiveAction === 'bytte' ? model.remaining.flatMap((r) => subtractIntervals(r, [range])) : model.remaining
-    const tooLittleLeft = effectiveAction === 'bytte' && sum(remainingAfter) < MIN_REMAINING_SEC
+    const tooLittleLeft = effectiveAction === 'bytte' && overlapping.length === 0 && sum(remainingAfter) < MIN_REMAINING_SEC
+
+    // Ved «Overta hele vakta» beholder backend eksisterende bytter. Bytter som den nye vakthaveren
+    // allerede har, blir da en del av egen vakt og regnes ikke lenger som bytte.
+    const isPerson = (userId?: string) => !!personId && userId?.toUpperCase() === personId.toUpperCase()
+    const absorbed = model.bytter.filter((b) => isPerson(bytter.find((s) => s.id === b.id)?.user_id))
+    const keptBytter = model.bytter.filter((b) => !absorbed.includes(b))
+    const replaceRemaining = subtractIntervals(
+        [vs, ve],
+        keptBytter.map((b): Interval => [b.start, b.end])
+    )
+    const replacePreview: ChangeModel = {
+        ...model,
+        bytter: keptBytter,
+        remaining: replaceRemaining,
+        remainingSec: sum(replaceRemaining),
+        hasChanges: keptBytter.length + model.bistand.length + model.overlaps.length > 0,
+    }
 
     const preview: ChangeModel | null =
-        range && !rangeError && effectiveAction && person
+        range && !rangeError && overlapping.length === 0 && effectiveAction && person
             ? effectiveAction === 'replace'
-                ? model
+                ? replacePreview
                 : effectiveAction === 'bytte'
                   ? {
                         ...model,
@@ -151,7 +171,7 @@ const ChangeShiftModal = ({ vakt, model, ownerColor, onClose, onSaved, now, colo
                     }
             : null
 
-    const canSave = !!effectiveAction && !!person && !rangeError && !tooLittleLeft && !saving
+    const canSave = !!effectiveAction && !!person && !rangeError && overlapping.length === 0 && !tooLittleLeft && !saving
 
     const save = async () => {
         if (!canSave || !range) return
@@ -305,9 +325,15 @@ const ChangeShiftModal = ({ vakt, model, ownerColor, onClose, onSaved, now, colo
                                             />
                                             <BodyShort size="small">
                                                 {effectiveAction === 'replace'
-                                                    ? model.bytter.length > 0
-                                                        ? `${person.name} overtar vakta etter ${vakt.user.name} og får betalt for ${formatHours(model.remainingSec)}. Byttene som allerede er registrert, blir stående.`
-                                                        : `${person.name} overtar hele vakta (${formatHours(ve - vs)}) og får betalt for den. ${vakt.user.name} får ikke betalt for denne vakta.`
+                                                    ? [
+                                                          keptBytter.length > 0
+                                                              ? `${person.name} overtar vakta etter ${vakt.user.name} og får betalt for ${formatHours(replacePreview.remainingSec)}. Byttene som allerede er registrert, blir stående.`
+                                                              : `${person.name} overtar hele vakta (${formatHours(ve - vs)}) og får betalt for den. ${vakt.user.name} får ikke betalt for denne vakta.`,
+                                                          absorbed.length > 0 &&
+                                                              `Byttet ${person.name} allerede har på vakta, blir en del av den egne vakta.`,
+                                                      ]
+                                                          .filter(Boolean)
+                                                          .join(' ')
                                                     : effectiveAction === 'bytte'
                                                       ? `${person.name} tar ${formatHours(range[1] - range[0])} og får betalt for den delen. ${vakt.user.name} beholder ${formatHours(sum(remainingAfter))} av ${formatHours(ve - vs)}.`
                                                       : `${person.name} bistår i ${formatHours(range[1] - range[0])}. Både ${vakt.user.name} og ${person.name} får betalt for perioden.`}
@@ -320,6 +346,13 @@ const ChangeShiftModal = ({ vakt, model, ownerColor, onClose, onSaved, now, colo
                                     )}
                                 </VStack>
                             </Box>
+                            {overlapping.length > 0 && !rangeError && (
+                                <Alert variant="warning" size="small">
+                                    Tidsrommet overlapper{' '}
+                                    {overlapping.map((b) => `byttet til ${b.label} (${fmt(b.start)} – ${fmt(b.end)})`).join(' og ')}. Velg et annet
+                                    tidsrom, eller slett byttet først.
+                                </Alert>
+                            )}
                             {action === 'bytte' && coversAll && (
                                 <Alert variant="info" size="small">
                                     Byttet dekker hele vakta, så det registreres som «Overta hele vakta».
