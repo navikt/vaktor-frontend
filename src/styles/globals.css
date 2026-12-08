@@ -268,3 +268,13 @@ nav.festive {
     animation: none;
   }
 }
+
+.cost-or-action:empty::before {
+  content: 'Ikke beregnet';
+  color: var(--ax-text-neutral-subtle);
+  font-size: var(--ax-font-size-small);
+}
+
+.group-header:hover {
+  background: var(--ax-bg-neutral-moderate-hover, var(--ax-bg-neutral-soft));
+}
