@@ -1,4 +1,4 @@
-import { Dispatch, ReactNode, SetStateAction, useMemo, useState } from 'react'
+import { Dispatch, Fragment, ReactNode, SetStateAction, useMemo, useState } from 'react'
 import moment from 'moment'
 import { BodyShort, Box, Button, Detail, Heading, HGrid, HStack, Table, Tag, Tooltip, VStack } from '@navikt/ds-react'
 import {
@@ -20,6 +20,7 @@ import StatusTag, { statusColor, statusLabel } from './StatusTag'
 import VaktActionMenu from './VaktActionMenu'
 import VaktDetailPanel, { PanelTab } from './VaktDetailPanel'
 import { buildChangeModel, ChangeModel, formatHours } from './VaktChanges'
+import { useMediaQuery } from '../../utils/useMediaQuery'
 
 export type AdminActions = {
     setLoading: Dispatch<SetStateAction<boolean>>
@@ -55,6 +56,8 @@ type Props = {
     isMutedGroup?: (groupKey: string, schedules: Schedules[]) => boolean
     isMutedRow?: (vakt: Schedules) => boolean
     costLabel?: string
+    /** Skjul handlingskolonnen når radhandlinger bare finnes for vakter uten beregnet kostnad (vises da i kostnadskolonnen). */
+    hideActionColumn?: boolean
     titleColumn?: { header: string; title: (vakt: Schedules) => ReactNode; subtitle: (vakt: Schedules) => ReactNode }
 }
 
@@ -90,10 +93,14 @@ const AvstemmingBoard = ({
     isMutedGroup,
     isMutedRow,
     costLabel = 'Kostnad',
+    hideActionColumn = false,
 }: Props) => {
     const [selectedId, setSelectedId] = useState<string | null>(null)
     const [tab, setTab] = useState<PanelTab>('oversikt')
     const [expanded, setExpanded] = useState<Map<string, boolean>>(new Map())
+    const sidePanel = useMediaQuery('(min-width: 1280px)')
+    const showActionColumn = !!admin || !hideActionColumn
+    const columnCount = 6 + (showCost ? 1 : 0) + (showActionColumn ? 1 : 0)
 
     const { derived, groupName, links } = useMemo(() => {
         const others = relationSchedules ?? vaktliste
@@ -173,6 +180,26 @@ const AvstemmingBoard = ({
 
     const toggleGroup = (key: string, isOpen: boolean) => setExpanded((prev) => new Map(prev).set(key, !isOpen))
 
+    const renderPanel = () =>
+        selected && selectedDerived ? (
+            <VaktDetailPanel
+                vakt={selected}
+                model={selectedDerived.model}
+                zeroTimeReason={selectedDerived.zeroTimeReason}
+                overlapping={selectedDerived.overlapping}
+                groupName={groupName}
+                isDarkMode={isDarkMode}
+                tab={tab}
+                onTabChange={setTab}
+                loading={loading}
+                onClose={() => setSelectedId(null)}
+                adminActions={handlers(selected) || undefined}
+                showCost={showCost}
+                actions={renderPanelActions?.(selected)}
+                bytteFra={selectedDerived.bytteFra}
+            />
+        ) : null
+
     let rowNumber = 0
 
     return (
@@ -214,7 +241,13 @@ const AvstemmingBoard = ({
                         >
                             <VStack
                                 gap="space-4"
-                                style={{ padding: 'var(--ax-space-12) var(--ax-space-16)', opacity: muted && !isOpen ? 0.6 : undefined }}
+                                className="group-header"
+                                onClick={() => toggleGroup(key, isOpen)}
+                                style={{
+                                    padding: 'var(--ax-space-12) var(--ax-space-16)',
+                                    opacity: muted && !isOpen ? 0.6 : undefined,
+                                    cursor: 'pointer',
+                                }}
                             >
                                 <HStack justify="space-between" align="center" gap="space-12" wrap={false}>
                                     <Button
@@ -223,7 +256,10 @@ const AvstemmingBoard = ({
                                         data-color="neutral"
                                         aria-expanded={isOpen}
                                         icon={isOpen ? <ChevronDownIcon aria-hidden /> : <ChevronRightIcon aria-hidden />}
-                                        onClick={() => toggleGroup(key, isOpen)}
+                                        onClick={(e) => {
+                                            e.stopPropagation()
+                                            toggleGroup(key, isOpen)
+                                        }}
                                         style={{ minWidth: 0 }}
                                     >
                                         <Heading
@@ -254,7 +290,11 @@ const AvstemmingBoard = ({
                                                 {kr(sum)} kr
                                             </BodyShort>
                                         )}
-                                        {renderGroupActions?.(key, schedules)}
+                                        {renderGroupActions && (
+                                            <span onClick={(e) => e.stopPropagation()} style={{ display: 'contents' }}>
+                                                {renderGroupActions(key, schedules)}
+                                            </span>
+                                        )}
                                     </HStack>
                                 </HStack>
                                 {(groupTags || (showCost && groupBy === 'group' && koststeder.length > 0)) && (
@@ -294,7 +334,9 @@ const AvstemmingBoard = ({
                                                     </Table.HeaderCell>
                                                 )}
                                                 <Table.HeaderCell aria-label="Varsler" style={{ width: 36 }} />
-                                                <Table.HeaderCell aria-label="Handlinger" style={{ width: renderRowAction ? 170 : 48 }} />
+                                                {showActionColumn && (
+                                                    <Table.HeaderCell aria-label="Handlinger" style={{ width: admin ? 48 : undefined }} />
+                                                )}
                                             </Table.Row>
                                         </Table.Header>
                                         <Table.Body>
@@ -313,187 +355,218 @@ const AvstemmingBoard = ({
                                                 const changeCount = d.model.bytter.length + d.model.bistand.length + d.model.overlaps.length
                                                 const select = () => setSelectedId(isSelected ? null : vakt.id)
                                                 const rowMuted = !isSelected && (isMutedRow?.(vakt) ?? false)
+                                                const actionInCost = showCost && cost.total === null && !!renderRowAction
                                                 return (
-                                                    <Table.Row
-                                                        key={vakt.id}
-                                                        selected={isSelected}
-                                                        onRowClick={select}
-                                                        className={[
-                                                            'vakt-row',
-                                                            type === 'bytte' || type === 'bistand' ? `vakt-row--${type}` : '',
-                                                            isRelated ? 'vakt-row--related' : '',
-                                                            isSelected && related.size > 0 ? 'vakt-row--linked' : '',
-                                                        ]
-                                                            .filter(Boolean)
-                                                            .join(' ')}
-                                                        style={{ cursor: 'pointer', opacity: rowMuted ? 0.55 : undefined }}
-                                                    >
-                                                        <Table.DataCell
-                                                            style={{
-                                                                paddingLeft: 'var(--ax-space-16)',
-                                                                color: 'var(--ax-text-neutral-subtle)',
-                                                                boxShadow: `inset 4px 0 0 var(--ax-border-${statusColor(vakt.approve_level)})`,
-                                                            }}
-                                                            title={statusLabel(vakt.approve_level)}
+                                                    <Fragment key={vakt.id}>
+                                                        <Table.Row
+                                                            selected={isSelected}
+                                                            onRowClick={select}
+                                                            className={[
+                                                                'vakt-row',
+                                                                type === 'bytte' || type === 'bistand' ? `vakt-row--${type}` : '',
+                                                                isRelated ? 'vakt-row--related' : '',
+                                                                isSelected && related.size > 0 ? 'vakt-row--linked' : '',
+                                                            ]
+                                                                .filter(Boolean)
+                                                                .join(' ')}
+                                                            style={{ cursor: 'pointer', opacity: rowMuted ? 0.55 : undefined }}
                                                         >
-                                                            {isRelated ? (
-                                                                <Tooltip content="Hører sammen med valgt vakt">
-                                                                    <LinkIcon
-                                                                        title="Hører sammen med valgt vakt"
-                                                                        style={{ color: 'var(--ax-text-accent)' }}
-                                                                    />
-                                                                </Tooltip>
-                                                            ) : (
-                                                                firstRow + i + 1
-                                                            )}
-                                                        </Table.DataCell>
-                                                        <Table.DataCell>
-                                                            <HStack gap="space-4" align="center" wrap={false}>
-                                                                {type === 'bistand' && (
-                                                                    <FirstAidKitIcon aria-hidden style={{ color: 'var(--ax-text-info)' }} />
-                                                                )}
-                                                                {type === 'bytte' && (
-                                                                    <RecycleIcon aria-hidden style={{ color: 'var(--ax-text-warning)' }} />
-                                                                )}
-                                                                <button
-                                                                    type="button"
-                                                                    onClick={(e) => {
-                                                                        e.stopPropagation()
-                                                                        select()
-                                                                    }}
-                                                                    aria-pressed={isSelected}
-                                                                    className="vakt-name-button"
-                                                                    style={{
-                                                                        all: 'unset',
-                                                                        cursor: 'pointer',
-                                                                        fontWeight: 600,
-                                                                        color: 'var(--ax-text-neutral)',
-                                                                    }}
-                                                                >
-                                                                    {titleColumn ? titleColumn.title(vakt) : vakt.user.name}
-                                                                </button>
-                                                                {type === 'bytte' && (
-                                                                    <Tag size="xsmall" variant="moderate" data-color="warning">
-                                                                        Bytte
-                                                                    </Tag>
-                                                                )}
-                                                                {type === 'bistand' && (
-                                                                    <Tag size="xsmall" variant="moderate" data-color="info">
-                                                                        Bistand
-                                                                    </Tag>
-                                                                )}
-                                                                {vakt.user.ekstern && (
-                                                                    <Tag size="xsmall" variant="strong" data-color="danger">
-                                                                        Ekstern
-                                                                    </Tag>
-                                                                )}
-                                                                {renderRowTags?.(vakt)}
-                                                            </HStack>
-                                                            <Detail style={{ color: 'var(--ax-text-neutral-subtle)' }}>
-                                                                {titleColumn
-                                                                    ? titleColumn.subtitle(vakt)
-                                                                    : `${vakt.user.id.toUpperCase()} · ${vakt.group.name}`}
-                                                            </Detail>
-                                                        </Table.DataCell>
-                                                        <Table.DataCell>
-                                                            <HStack gap="space-6" align="center" wrap={false}>
-                                                                <CalendarIcon
-                                                                    aria-hidden
-                                                                    style={{ color: 'var(--ax-text-neutral-subtle)', flexShrink: 0 }}
-                                                                />
-                                                                <BodyShort
-                                                                    size="small"
-                                                                    style={{ whiteSpace: 'nowrap', fontVariantNumeric: 'tabular-nums' }}
-                                                                >
-                                                                    {swapped && segments.length === 0
-                                                                        ? 'Hele vakta er byttet bort'
-                                                                        : `${shortDate(realStart)} – ${shortDate(realEnd)}`}
-                                                                </BodyShort>
-                                                            </HStack>
-                                                            <Detail
-                                                                style={{ color: 'var(--ax-text-neutral-subtle)', paddingLeft: 26 }}
-                                                                title={
-                                                                    swapped
-                                                                        ? `Opprinnelig vakt: ${shortDate(vakt.start_timestamp)} – ${shortDate(vakt.end_timestamp)}`
-                                                                        : undefined
-                                                                }
+                                                            <Table.DataCell
+                                                                style={{
+                                                                    paddingLeft: 'var(--ax-space-16)',
+                                                                    color: 'var(--ax-text-neutral-subtle)',
+                                                                    boxShadow: `inset 4px 0 0 var(--ax-border-${statusColor(vakt.approve_level)})`,
+                                                                }}
+                                                                title={statusLabel(vakt.approve_level)}
                                                             >
-                                                                Uke {startWeek}
-                                                                {endWeek !== startWeek ? `–${endWeek}` : ''}
-                                                                {changeCount > 0 &&
-                                                                    ` · ${changeCount} ${changeCount === 1 ? 'endring' : 'endringer'}`}
-                                                                {swapped &&
-                                                                    ` · opprinnelig ${moment(vakt.start_timestamp * 1000).format('DD.MM')}–${moment(vakt.end_timestamp * 1000).format('DD.MM')}`}
-                                                                {segments.length > 1 && ` · delt i ${segments.length}`}
-                                                            </Detail>
-                                                        </Table.DataCell>
-                                                        <Table.DataCell
-                                                            align="right"
-                                                            style={{ whiteSpace: 'nowrap', fontVariantNumeric: 'tabular-nums' }}
-                                                        >
-                                                            {d.model.remainingSec !== d.model.totalSec ? (
-                                                                <Tooltip
-                                                                    content={`${formatHours(d.model.remainingSec)} egen tid av ${formatHours(d.model.totalSec)}`}
+                                                                {isRelated ? (
+                                                                    <Tooltip content="Hører sammen med valgt vakt">
+                                                                        <LinkIcon
+                                                                            title="Hører sammen med valgt vakt"
+                                                                            style={{ color: 'var(--ax-text-accent)' }}
+                                                                        />
+                                                                    </Tooltip>
+                                                                ) : (
+                                                                    firstRow + i + 1
+                                                                )}
+                                                            </Table.DataCell>
+                                                            <Table.DataCell>
+                                                                <HStack gap="space-4" align="center" wrap={false}>
+                                                                    {type === 'bistand' && (
+                                                                        <FirstAidKitIcon aria-hidden style={{ color: 'var(--ax-text-info)' }} />
+                                                                    )}
+                                                                    {type === 'bytte' && (
+                                                                        <RecycleIcon aria-hidden style={{ color: 'var(--ax-text-warning)' }} />
+                                                                    )}
+                                                                    <button
+                                                                        type="button"
+                                                                        onClick={(e) => {
+                                                                            e.stopPropagation()
+                                                                            select()
+                                                                        }}
+                                                                        aria-pressed={isSelected}
+                                                                        className="vakt-name-button"
+                                                                        style={{
+                                                                            all: 'unset',
+                                                                            cursor: 'pointer',
+                                                                            fontWeight: 600,
+                                                                            color: 'var(--ax-text-neutral)',
+                                                                        }}
+                                                                    >
+                                                                        {titleColumn ? titleColumn.title(vakt) : vakt.user.name}
+                                                                    </button>
+                                                                    {type === 'bytte' && (
+                                                                        <Tag size="xsmall" variant="moderate" data-color="warning">
+                                                                            Bytte
+                                                                        </Tag>
+                                                                    )}
+                                                                    {type === 'bistand' && (
+                                                                        <Tag size="xsmall" variant="moderate" data-color="info">
+                                                                            Bistand
+                                                                        </Tag>
+                                                                    )}
+                                                                    {vakt.user.ekstern && (
+                                                                        <Tag size="xsmall" variant="strong" data-color="danger">
+                                                                            Ekstern
+                                                                        </Tag>
+                                                                    )}
+                                                                    {renderRowTags?.(vakt)}
+                                                                </HStack>
+                                                                <Detail style={{ color: 'var(--ax-text-neutral-subtle)' }}>
+                                                                    {titleColumn
+                                                                        ? titleColumn.subtitle(vakt)
+                                                                        : `${vakt.user.id.toUpperCase()} · ${vakt.group.name}`}
+                                                                </Detail>
+                                                            </Table.DataCell>
+                                                            <Table.DataCell>
+                                                                <HStack gap="space-6" align="center" wrap={false}>
+                                                                    <CalendarIcon
+                                                                        aria-hidden
+                                                                        style={{ color: 'var(--ax-text-neutral-subtle)', flexShrink: 0 }}
+                                                                    />
+                                                                    <BodyShort size="small" style={{ fontVariantNumeric: 'tabular-nums' }}>
+                                                                        {swapped && segments.length === 0 ? (
+                                                                            'Hele vakta er byttet bort'
+                                                                        ) : (
+                                                                            <>
+                                                                                <span style={{ whiteSpace: 'nowrap' }}>{shortDate(realStart)} –</span>{' '}
+                                                                                <span style={{ whiteSpace: 'nowrap' }}>{shortDate(realEnd)}</span>
+                                                                            </>
+                                                                        )}
+                                                                    </BodyShort>
+                                                                </HStack>
+                                                                <Detail
+                                                                    style={{ color: 'var(--ax-text-neutral-subtle)', paddingLeft: 26 }}
+                                                                    title={
+                                                                        swapped
+                                                                            ? `Opprinnelig vakt: ${shortDate(vakt.start_timestamp)} – ${shortDate(vakt.end_timestamp)}`
+                                                                            : undefined
+                                                                    }
                                                                 >
-                                                                    <span>{formatHours(d.model.remainingSec)}</span>
-                                                                </Tooltip>
-                                                            ) : (
-                                                                formatHours(d.model.totalSec)
-                                                            )}
-                                                        </Table.DataCell>
-                                                        <Table.DataCell>
-                                                            <StatusTag level={vakt.approve_level} />
-                                                        </Table.DataCell>
-                                                        {showCost && (
+                                                                    Uke {startWeek}
+                                                                    {endWeek !== startWeek ? `–${endWeek}` : ''}
+                                                                    {changeCount > 0 &&
+                                                                        ` · ${changeCount} ${changeCount === 1 ? 'endring' : 'endringer'}`}
+                                                                    {swapped &&
+                                                                        ` · opprinnelig ${moment(vakt.start_timestamp * 1000).format('DD.MM')}–${moment(vakt.end_timestamp * 1000).format('DD.MM')}`}
+                                                                    {segments.length > 1 && ` · delt i ${segments.length}`}
+                                                                </Detail>
+                                                            </Table.DataCell>
                                                             <Table.DataCell
                                                                 align="right"
                                                                 style={{ whiteSpace: 'nowrap', fontVariantNumeric: 'tabular-nums' }}
                                                             >
-                                                                {cost.total === null ? (
-                                                                    <Detail style={{ color: 'var(--ax-text-neutral-subtle)' }}>Ikke beregnet</Detail>
-                                                                ) : (
-                                                                    <BodyShort size="small" weight="semibold">
-                                                                        {kr(cost.total)} kr
-                                                                    </BodyShort>
-                                                                )}
-                                                                {cost.diff !== null && cost.diff !== 0 && (
-                                                                    <Detail
-                                                                        style={{
-                                                                            color: cost.diff < 0 ? 'var(--ax-text-danger)' : 'var(--ax-text-success)',
-                                                                        }}
+                                                                {d.model.remainingSec !== d.model.totalSec ? (
+                                                                    <Tooltip
+                                                                        content={`${formatHours(d.model.remainingSec)} egen tid av ${formatHours(d.model.totalSec)}`}
                                                                     >
-                                                                        {cost.diff > 0 ? '+' : '−'}
-                                                                        {kr(Math.abs(cost.diff))}
-                                                                    </Detail>
+                                                                        <span>{formatHours(d.model.remainingSec)}</span>
+                                                                    </Tooltip>
+                                                                ) : (
+                                                                    formatHours(d.model.totalSec)
                                                                 )}
                                                             </Table.DataCell>
+                                                            <Table.DataCell>
+                                                                <StatusTag level={vakt.approve_level} />
+                                                            </Table.DataCell>
+                                                            {showCost && (
+                                                                <Table.DataCell
+                                                                    align="right"
+                                                                    style={{ whiteSpace: 'nowrap', fontVariantNumeric: 'tabular-nums' }}
+                                                                >
+                                                                    {actionInCost ? (
+                                                                        <div
+                                                                            className="cost-or-action"
+                                                                            onClick={(e) => e.stopPropagation()}
+                                                                            style={{ display: 'flex', justifyContent: 'flex-end' }}
+                                                                        >
+                                                                            {renderRowAction(vakt)}
+                                                                        </div>
+                                                                    ) : cost.total === null ? (
+                                                                        <Detail style={{ color: 'var(--ax-text-neutral-subtle)' }}>
+                                                                            Ikke beregnet
+                                                                        </Detail>
+                                                                    ) : (
+                                                                        <BodyShort size="small" weight="semibold">
+                                                                            {kr(cost.total)} kr
+                                                                        </BodyShort>
+                                                                    )}
+                                                                    {cost.diff !== null && cost.diff !== 0 && (
+                                                                        <Detail
+                                                                            style={{
+                                                                                color:
+                                                                                    cost.diff < 0
+                                                                                        ? 'var(--ax-text-danger)'
+                                                                                        : 'var(--ax-text-success)',
+                                                                            }}
+                                                                        >
+                                                                            {cost.diff > 0 ? '+' : '−'}
+                                                                            {kr(Math.abs(cost.diff))}
+                                                                        </Detail>
+                                                                    )}
+                                                                </Table.DataCell>
+                                                            )}
+                                                            <Table.DataCell>
+                                                                {d.errorCount > 0 ? (
+                                                                    <Tooltip content={`${d.errorCount} feil i beregning`}>
+                                                                        <XMarkOctagonIcon
+                                                                            role="img"
+                                                                            aria-label="Feil i beregning"
+                                                                            style={{ color: 'var(--ax-text-danger)', fontSize: 20 }}
+                                                                        />
+                                                                    </Tooltip>
+                                                                ) : d.zeroTimeReason ? (
+                                                                    <Tooltip content={`Ingen tid: ${d.zeroTimeReason}`}>
+                                                                        <ExclamationmarkTriangleIcon
+                                                                            role="img"
+                                                                            aria-label="Ingen tid"
+                                                                            style={{ color: 'var(--ax-text-warning)', fontSize: 20 }}
+                                                                        />
+                                                                    </Tooltip>
+                                                                ) : null}
+                                                            </Table.DataCell>
+                                                            {showActionColumn && (
+                                                                <Table.DataCell onClick={(e) => e.stopPropagation()} style={{ whiteSpace: 'nowrap' }}>
+                                                                    <HStack gap="space-4" align="center" justify="end" wrap={false}>
+                                                                        {!actionInCost && renderRowAction?.(vakt)}
+                                                                        {admin && (
+                                                                            <VaktActionMenu vakt={vakt} loading={loading} {...handlers(vakt)!} />
+                                                                        )}
+                                                                    </HStack>
+                                                                </Table.DataCell>
+                                                            )}
+                                                        </Table.Row>
+                                                        {isSelected && !sidePanel && selectedDerived && (
+                                                            <Table.Row>
+                                                                <Table.DataCell
+                                                                    colSpan={columnCount}
+                                                                    style={{ padding: 'var(--ax-space-8) var(--ax-space-12) var(--ax-space-16)' }}
+                                                                >
+                                                                    {renderPanel()}
+                                                                </Table.DataCell>
+                                                            </Table.Row>
                                                         )}
-                                                        <Table.DataCell>
-                                                            {d.errorCount > 0 ? (
-                                                                <Tooltip content={`${d.errorCount} feil i beregning`}>
-                                                                    <XMarkOctagonIcon
-                                                                        role="img"
-                                                                        aria-label="Feil i beregning"
-                                                                        style={{ color: 'var(--ax-text-danger)', fontSize: 20 }}
-                                                                    />
-                                                                </Tooltip>
-                                                            ) : d.zeroTimeReason ? (
-                                                                <Tooltip content={`Ingen tid: ${d.zeroTimeReason}`}>
-                                                                    <ExclamationmarkTriangleIcon
-                                                                        role="img"
-                                                                        aria-label="Ingen tid"
-                                                                        style={{ color: 'var(--ax-text-warning)', fontSize: 20 }}
-                                                                    />
-                                                                </Tooltip>
-                                                            ) : null}
-                                                        </Table.DataCell>
-                                                        <Table.DataCell onClick={(e) => e.stopPropagation()} style={{ whiteSpace: 'nowrap' }}>
-                                                            <HStack gap="space-4" align="center" justify="end" wrap={false}>
-                                                                {renderRowAction?.(vakt)}
-                                                                {admin && <VaktActionMenu vakt={vakt} loading={loading} {...handlers(vakt)!} />}
-                                                            </HStack>
-                                                        </Table.DataCell>
-                                                    </Table.Row>
+                                                    </Fragment>
                                                 )
                                             })}
                                         </Table.Body>
@@ -505,37 +578,24 @@ const AvstemmingBoard = ({
                 })}
             </VStack>
 
-            <div style={{ position: 'sticky', top: 'var(--ax-space-16)', maxHeight: 'calc(100vh - 32px)', overflowY: 'auto' }}>
-                {selected && selectedDerived ? (
-                    <VaktDetailPanel
-                        vakt={selected}
-                        model={selectedDerived.model}
-                        zeroTimeReason={selectedDerived.zeroTimeReason}
-                        overlapping={selectedDerived.overlapping}
-                        groupName={groupName}
-                        isDarkMode={isDarkMode}
-                        tab={tab}
-                        onTabChange={setTab}
-                        loading={loading}
-                        onClose={() => setSelectedId(null)}
-                        adminActions={handlers(selected) || undefined}
-                        showCost={showCost}
-                        actions={renderPanelActions?.(selected)}
-                        bytteFra={selectedDerived.bytteFra}
-                    />
-                ) : (
-                    <Box background="raised" borderColor="neutral-subtle" borderWidth="1" borderRadius="12" padding="space-24">
-                        <VStack gap="space-8" align="center" style={{ textAlign: 'center', color: 'var(--ax-text-neutral-subtle)' }}>
-                            <SidebarRightIcon aria-hidden style={{ fontSize: 32 }} />
-                            <BodyShort size="small">
-                                {showCost
-                                    ? 'Velg en vakt for å se fordeling, endringer, artskoder og historikk.'
-                                    : 'Velg en vakt for å se fordeling, endringer og historikk.'}
-                            </BodyShort>
-                        </VStack>
-                    </Box>
-                )}
-            </div>
+            {sidePanel && (
+                <div style={{ position: 'sticky', top: 'var(--ax-space-16)', maxHeight: 'calc(100vh - 32px)', overflowY: 'auto' }}>
+                    {selected && selectedDerived ? (
+                        renderPanel()
+                    ) : (
+                        <Box background="raised" borderColor="neutral-subtle" borderWidth="1" borderRadius="12" padding="space-24">
+                            <VStack gap="space-8" align="center" style={{ textAlign: 'center', color: 'var(--ax-text-neutral-subtle)' }}>
+                                <SidebarRightIcon aria-hidden style={{ fontSize: 32 }} />
+                                <BodyShort size="small">
+                                    {showCost
+                                        ? 'Velg en vakt for å se fordeling, endringer, artskoder og historikk.'
+                                        : 'Velg en vakt for å se fordeling, endringer og historikk.'}
+                                </BodyShort>
+                            </VStack>
+                        </Box>
+                    )}
+                </div>
+            )}
         </HGrid>
     )
 }
