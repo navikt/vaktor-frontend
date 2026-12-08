@@ -497,7 +497,9 @@ const AvstemmingBoard = ({
                                                                     {actionInCost ? (
                                                                         <div
                                                                             className="cost-or-action"
-                                                                            onClick={(e) => e.stopPropagation()}
+                                                                            onClick={(e) => {
+                                                                                if (e.currentTarget.childElementCount > 0) e.stopPropagation()
+                                                                            }}
                                                                             style={{ display: 'flex', justifyContent: 'flex-end' }}
                                                                         >
                                                                             {renderRowAction(vakt)}
