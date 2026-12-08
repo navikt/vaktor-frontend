@@ -31,12 +31,12 @@ import SchedulePreview from './SchedulePreview'
 import BulkDeleteSchedules from './BulkDeleteSchedules'
 import { DndContext, closestCenter, PointerSensor, useSensor, useSensors } from '@dnd-kit/core'
 import { arrayMove, SortableContext } from '@dnd-kit/sortable'
+import { personColor } from '../utils/personColors'
 
 const EXCLUDED_ROLE_ID = '0d20adfe-2eae-446a-ae1c-3502d7ff33c4'
 const INACTIVE_ORDER_INDEX = 100
 const RECENT_WINDOW_DAYS = 180
 const HOURS = Array.from({ length: 24 }, (_, h) => h)
-const PERSON_PALETTE = ['accent', 'warning', 'success', 'meta-purple', 'brand-magenta', 'meta-lime', 'danger', 'brand-beige', 'info', 'brand-blue']
 
 const PersonDot = ({ color }: { color: string }) => (
     <span aria-hidden style={{ width: 10, height: 10, borderRadius: '50%', background: color, flexShrink: 0, display: 'inline-block' }} />
@@ -403,7 +403,7 @@ const Vaktperioder = () => {
 
     const colorFor = (userId: string) => {
         const i = colorOrder.indexOf(userId.toUpperCase())
-        return i < 0 ? 'var(--ax-border-neutral-subtle)' : `var(--ax-bg-${PERSON_PALETTE[i % PERSON_PALETTE.length]}-strong)`
+        return personColor(i)
     }
 
     const nameFor = (userId: string) =>

@@ -1,353 +1,480 @@
-import { Button, Table, useMonthpicker, MonthPicker, Search, Select, Loader } from '@navikt/ds-react'
-import { useEffect, useState } from 'react'
-import { Schedules, Vaktlag } from '../types/types'
+import { useEffect, useMemo, useRef, useState } from 'react'
+import {
+    ActionMenu,
+    Alert,
+    BodyShort,
+    Box,
+    Button,
+    Detail,
+    Heading,
+    HStack,
+    Loader,
+    MonthPicker,
+    Search,
+    Select,
+    Switch,
+    useMonthpicker,
+    VStack,
+} from '@navikt/ds-react'
+import {
+    ArrowsSquarepathIcon,
+    CalendarIcon,
+    ChevronDownIcon,
+    ChevronLeftIcon,
+    ChevronRightIcon,
+    DownloadIcon,
+    FirstAidKitIcon,
+    PersonGroupIcon,
+    RecycleIcon,
+} from '@navikt/aksel-icons'
 import moment from 'moment'
-import ScheduleModal from './ScheduleModal'
-import ScheduleChanges from './utils/ScheduleChanges'
+import { Schedules } from '../types/types'
 import { useAuth } from '../context/AuthContext'
+import { buildBytteIndex, findVaktForBytte, getBytterForVakt } from '../utils/bytter'
+import { downloadCalendar } from '../utils/calendar'
+import { personColor } from '../utils/personColors'
+import { useNow } from '../utils/useNow'
+import AvstemmingHeader from './utils/AvstemmingHeader'
 import ScheduleTimeline from './utils/ScheduleTimeline'
-import RemainingVaktTime from './utils/RemainingVaktTime'
-import { useTheme } from '../context/ThemeContext'
-import { CalendarIcon } from '@navikt/aksel-icons'
+import { buildChangeModel, formatHours } from './utils/VaktChanges'
+import OnDutyNow from './vaktlag/OnDutyNow'
+import VaktCard from './vaktlag/VaktCard'
+import ChangeShiftModal from './vaktlag/ChangeShiftModal'
 
-interface UpdateScheduleProps {
-    selectedVaktlag: string
-    setSelectedVaktlag: (id: string) => void
+type Filter = 'alle' | 'bytter' | 'bistand'
+
+const VAKTLAG_KEY = 'vaktor-vaktlagets-vakter-vaktlag'
+const SESSION_KEY = 'vaktor-vaktlagets-vakter-session'
+const NOW_WINDOW_BEFORE_DAYS = 10
+const NOW_WINDOW_AFTER_DAYS = 35
+
+const readSession = (): { month?: string; onlyMine?: boolean } => {
+    if (typeof window === 'undefined') return {}
+    try {
+        return JSON.parse(window.sessionStorage.getItem(SESSION_KEY) ?? '{}')
+    } catch {
+        return {}
+    }
 }
 
-const UpdateSchedule = ({ selectedVaktlag, setSelectedVaktlag }: UpdateScheduleProps) => {
+const fetchSchedules = (start: number, end: number): Promise<Schedules[]> =>
+    fetch(`/api/group_schedules_with_limit?start_timestamp=${start}&end_timestamp=${end}`)
+        .then((r) => (r.ok ? r.json() : []))
+        .then((data) => (Array.isArray(data) ? data : []))
+        .catch(() => [])
+
+const isOrdinary = (s: Schedules) => s.type === 'ordinær vakt'
+const isBistand = (s: Schedules) => s.type === 'bistand' || s.type === 'bakvakt'
+
+const VaktlagetsVakter = () => {
     const { user } = useAuth()
-    const { theme } = useTheme()
-    const isDarkMode = theme === 'dark'
-    const [loading, setLoading] = useState(false)
-    const [scheduleData, setScheduleData] = useState<Schedules[]>([])
-    const [selectedSchedule, setSchedule] = useState<Schedules>()
-    const [isOpen, setIsOpen] = useState<boolean>(false)
-    const [response, setResponse] = useState()
-    const [Vakt, addVakt] = useState()
-    const [searchFilter, setSearchFilter] = useState('')
+    const groups = useMemo(() => user.groups ?? [], [user.groups])
+    const myId = user.id?.toUpperCase()
+    const now = useNow()
 
-    const today = new Date()
-    const fromDate = moment('Oct 01 2022', 'MMM DD YYYY').toDate()
-    const toDate = moment(today.getFullYear() + 2, 'YYYY')
-        .endOf('year')
-        .toDate() // December 31, 20XX
-    const defaultSelected = moment().locale('en-GB').startOf('month').toDate()
+    const [stored] = useState(() => ({
+        vaktlag: typeof window === 'undefined' ? null : window.localStorage.getItem(VAKTLAG_KEY),
+        session: readSession(),
+    }))
+    const [chosenVaktlag, setChosenVaktlag] = useState(stored.vaktlag ?? '')
+    const activeVaktlag = groups.some((g) => g.id === chosenVaktlag) ? chosenVaktlag : (groups[0]?.id ?? '')
+    const group = groups.find((g) => g.id === activeVaktlag)
 
-    const { monthpickerProps, inputProps, selectedMonth } = useMonthpicker({
-        fromDate,
-        toDate,
-        defaultSelected,
+    const [search, setSearch] = useState('')
+    const [onlyMine, setOnlyMine] = useState(!!stored.session.onlyMine)
+    const [filter, setFilter] = useState<Filter>('alle')
+    const [reloadKey, setReloadKey] = useState(0)
+    const [editing, setEditing] = useState<Schedules | null>(null)
+    const [highlightId, setHighlightId] = useState<string | null>(null)
+    const [message, setMessage] = useState<{ variant: 'success' | 'error'; text: string } | null>(null)
+    const cardRefs = useRef(new Map<string, HTMLDivElement>())
+
+    const thisMonth = moment().startOf('month')
+    const { monthpickerProps, inputProps, selectedMonth, setSelected } = useMonthpicker({
+        fromDate: new Date(2022, 9, 1),
+        toDate: moment().add(2, 'year').endOf('year').toDate(),
+        defaultSelected:
+            stored.session.month && moment(stored.session.month, 'YYYY-MM', true).isValid()
+                ? moment(stored.session.month, 'YYYY-MM').toDate()
+                : thisMonth.toDate(),
     })
+    const month = moment(selectedMonth ?? thisMonth.toDate()).startOf('month')
+    const monthKey = month.format('YYYY-MM')
+    const monthStart = month.unix()
+    const monthEnd = month.clone().add(1, 'month').unix()
 
-    function getMonthTimestamps(currentMonth: Date) {
-        const year = currentMonth.getFullYear()
-        const month = currentMonth.getMonth()
-
-        // Start of the month
-        const startOfMonth = new Date(year, month, 1, 0, 0, 0, 0)
-        const startTimestamp = Math.floor(startOfMonth.getTime() / 1000)
-
-        // End of the month (start of the next month)
-        const startOfNextMonth = new Date(year, month + 1, 1, 0, 0, 0, 0)
-        const endTimestamp = Math.floor(startOfNextMonth.getTime() / 1000)
-
-        return { startTimestamp, endTimestamp }
-    }
-
-    let startTimestamp: number, endTimestamp: number
-
-    if (selectedMonth !== undefined) {
-        const timestamps = getMonthTimestamps(selectedMonth)
-        startTimestamp = timestamps.startTimestamp
-        endTimestamp = timestamps.endTimestamp
-    } else {
-        const now = new Date()
-        startTimestamp = new Date(now.getFullYear(), now.getMonth(), 1, 0, 0, 0, 0).getTime() / 1000
-        endTimestamp = new Date(now.getFullYear(), now.getMonth() + 1, 1, 0, 0, 0, 0).getTime() / 1000
-    }
-
-    const group_calendar = async (group_id: string) => {
-        try {
-            const response = await fetch(`/api/group_calendar?group_id=${group_id}`)
-            if (response.ok) {
-                const icalData = await response.text()
-                const blob = new Blob([icalData], { type: 'text/calendar' })
-
-                // Create a link element to download the file
-                const link = document.createElement('a')
-                link.href = window.URL.createObjectURL(blob)
-                link.download = 'group_calendar.ics'
-                document.body.appendChild(link)
-                link.click()
-
-                // Clean up the link element
-                document.body.removeChild(link)
-                window.URL.revokeObjectURL(link.href)
-
-                console.log(`Laster ned kalender for: ${user.name}`)
-            } else {
-                console.error('Failed to download calendar')
-                const errorText = await response.text()
-                console.error(errorText)
-            }
-        } catch (error) {
-            console.error(error)
+    const requestKey = `${monthKey}|${reloadKey}`
+    const [monthData, setMonthData] = useState<{ key: string; schedules: Schedules[] } | null>(null)
+    useEffect(() => {
+        let active = true
+        fetchSchedules(monthStart, monthEnd).then((schedules) => active && setMonthData({ key: requestKey, schedules }))
+        return () => {
+            active = false
         }
-    }
+    }, [monthStart, monthEnd, requestKey])
+    const loading = monthData?.key !== requestKey
 
-    const my_calendar = async () => {
-        try {
-            const response = await fetch(`/api/my_calendar`)
-
-            if (response.ok) {
-                const icalData = await response.text()
-                const blob = new Blob([icalData], { type: 'text/calendar' })
-
-                // Create a link element to download the file
-                const link = document.createElement('a')
-                link.href = window.URL.createObjectURL(blob)
-                link.download = 'my_calendar.ics'
-                document.body.appendChild(link)
-                link.click()
-
-                // Clean up the link element
-                document.body.removeChild(link)
-                window.URL.revokeObjectURL(link.href)
-
-                console.log(`Laster ned kalender for: ${user.name}`)
-            } else {
-                console.error('Failed to download calendar')
-                const errorText = await response.text()
-                console.error(errorText)
-            }
-        } catch (error) {
-            console.error(error)
+    const [nowData, setNowData] = useState<{ key: number; schedules: Schedules[] } | null>(null)
+    useEffect(() => {
+        let active = true
+        const now = moment()
+        fetchSchedules(now.clone().subtract(NOW_WINDOW_BEFORE_DAYS, 'day').unix(), now.clone().add(NOW_WINDOW_AFTER_DAYS, 'day').unix()).then(
+            (schedules) => active && setNowData({ key: reloadKey, schedules })
+        )
+        return () => {
+            active = false
         }
-    }
+    }, [reloadKey])
 
     useEffect(() => {
-        setLoading(true)
+        if (chosenVaktlag) window.localStorage.setItem(VAKTLAG_KEY, chosenVaktlag)
+    }, [chosenVaktlag])
+    useEffect(() => {
+        window.sessionStorage.setItem(SESSION_KEY, JSON.stringify({ month: monthKey, onlyMine }))
+    }, [monthKey, onlyMine])
 
-        const fetchSchedules = async () => {
-            try {
-                const scheduleRes = await fetch(`/api/group_schedules_with_limit?start_timestamp=${startTimestamp}&end_timestamp=${endTimestamp}`)
-                const scheduleData = await scheduleRes.json()
-                scheduleData.sort((a: Schedules, b: Schedules) => a.start_timestamp - b.start_timestamp)
-                setScheduleData(scheduleData)
-            } catch (error) {
-                console.error(error)
-            } finally {
-                setLoading(false)
-            }
+    useEffect(() => {
+        if (!highlightId) return
+        cardRefs.current.get(highlightId)?.scrollIntoView({ behavior: 'smooth', block: 'center' })
+        const timer = setTimeout(() => setHighlightId(null), 2500)
+        return () => clearTimeout(timer)
+    }, [highlightId])
+
+    const groupSchedules = useMemo(
+        () => (monthData?.schedules ?? []).filter((s) => s.group_id === activeVaktlag && s.start_timestamp !== null),
+        [monthData, activeVaktlag]
+    )
+    const nowSchedules = useMemo(() => (nowData?.schedules ?? []).filter((s) => s.group_id === activeVaktlag), [nowData, activeVaktlag])
+
+    const vakter = useMemo(() => {
+        const index = buildBytteIndex(groupSchedules)
+        return groupSchedules
+            .filter((s) => isOrdinary(s) && moment(s.start_timestamp * 1000).format('YYYY-MM') === monthKey)
+            .sort((a, b) => a.start_timestamp - b.start_timestamp)
+            .map((vakt) => {
+                const bytter = getBytterForVakt(vakt, groupSchedules, index)
+                const model = buildChangeModel(vakt, groupSchedules, [], () => '', index)
+                const people = [vakt.user, ...bytter.map((b) => b.user), ...(vakt.vakter ?? []).filter(isBistand).map((b) => b.user)]
+                return { vakt, bytter, model, people }
+            })
+    }, [groupSchedules, monthKey])
+
+    const colorOrder = useMemo(() => {
+        const order: string[] = []
+        const add = (id?: string) => {
+            const key = id?.toUpperCase()
+            if (key && !order.includes(key)) order.push(key)
         }
-        fetchSchedules()
-    }, [response, Vakt, selectedSchedule, isOpen, startTimestamp, endTimestamp])
+        vakter.forEach((v) => add(v.vakt.user_id))
+        nowSchedules
+            .filter(isOrdinary)
+            .sort((a, b) => a.start_timestamp - b.start_timestamp)
+            .forEach((s) => add(s.user_id))
+        vakter.forEach((v) => v.people.forEach((p) => add(p.id)))
+        return order
+    }, [vakter, nowSchedules])
+    const colorFor = (userId: string) => personColor(colorOrder.indexOf(userId.toUpperCase()))
+
+    const query = search.trim().toLowerCase()
+    const isMe = (id?: string) => !!myId && id?.toUpperCase() === myId
+    const displayed = vakter.filter(
+        ({ model, people }) =>
+            (!query || people.some((p) => p.name.toLowerCase().includes(query))) &&
+            (!onlyMine || people.some((p) => isMe(p.id))) &&
+            (filter === 'alle' || (filter === 'bytter' ? model.bytter.length > 0 : model.bistand.length > 0))
+    )
+
+    const withBytter = vakter.filter((v) => v.model.bytter.length > 0).length
+    const withBistand = vakter.filter((v) => v.model.bistand.length > 0).length
+    const byttetBort = vakter.reduce((acc, v) => acc + v.model.bytter.reduce((s, b) => s + (b.end - b.start), 0), 0)
+    const toggleFilter = (next: Filter) => setFilter((f) => (f === next ? 'alle' : next))
+
+    const ownerOf = (s: Schedules): Schedules | undefined =>
+        isOrdinary(s)
+            ? s
+            : isBistand(s)
+              ? groupSchedules.find((v) => isOrdinary(v) && (v.vakter ?? []).some((c) => c.id === s.id))
+              : findVaktForBytte(s, groupSchedules)
+
+    const selectFromTimeline = (s: Schedules) => {
+        const owner = ownerOf(s)
+        if (!owner) return
+        if (!displayed.some((d) => d.vakt.id === owner.id)) {
+            setFilter('alle')
+            setOnlyMine(false)
+            setSearch('')
+        }
+        setHighlightId(owner.id)
+    }
+
+    const deleteChange = async (id: string) => {
+        try {
+            const response = await fetch(`/api/delete_schedule?schedule_id=${id}`)
+            if (!response.ok) throw new Error()
+            setMessage({ variant: 'success', text: 'Endringen ble slettet.' })
+            setReloadKey((k) => k + 1)
+            return true
+        } catch {
+            setMessage({ variant: 'error', text: 'Klarte ikke å slette endringen. Prøv igjen.' })
+            return false
+        }
+    }
+
+    const download = async (url: string, filename: string) => {
+        const ok = await downloadCalendar(url, filename)
+        if (!ok) setMessage({ variant: 'error', text: 'Klarte ikke å laste ned kalenderen.' })
+    }
+
+    const isCurrentMonth = monthKey === thisMonth.format('YYYY-MM')
+    const editingModel = editing ? vakter.find((v) => v.vakt.id === editing.id) : undefined
+    const phone = group?.phone && group.phone !== '??' ? group.phone : null
 
     return (
-        <>
-            {selectedSchedule ? (
-                <ScheduleModal
-                    schedule={selectedSchedule}
-                    isOpen={isOpen}
-                    setIsOpen={(open) => {
-                        setIsOpen(open)
-                        if (!open) {
-                            setSchedule(undefined)
-                            setResponse(undefined)
-                            addVakt(undefined)
-                        }
+        <div style={{ width: '100%' }}>
+            {editing && editingModel && (
+                <ChangeShiftModal
+                    key={editing.id}
+                    vakt={editing}
+                    model={editingModel.model}
+                    ownerColor={colorFor(editing.user_id)}
+                    colorFor={colorFor}
+                    now={now}
+                    onClose={() => setEditing(null)}
+                    onSaved={() => {
+                        setHighlightId(editing.id)
+                        setEditing(null)
+                        setMessage({ variant: 'success', text: 'Endringen er lagret.' })
+                        setReloadKey((k) => k + 1)
                     }}
-                    setResponse={setResponse}
-                    addVakt={addVakt}
                 />
-            ) : (
-                <></>
             )}
-            <div
-                style={{
-                    marginBottom: '3vh',
-                }}
-            >
-                <div style={{ display: 'flex', gap: '20px', marginBottom: '2vh', alignItems: 'flex-end', flexWrap: 'wrap' }}>
-                    <Select
-                        label="Velg vaktlag"
-                        value={selectedVaktlag}
-                        onChange={(e) => setSelectedVaktlag(e.target.value)}
-                        style={{ minWidth: '200px', maxWidth: '300px' }}
-                        size="small"
-                    >
-                        {user.groups.map((group: Vaktlag) => (
-                            <option key={group.id} value={group.id}>
-                                {group.name}
-                            </option>
-                        ))}
-                    </Select>
 
-                    <MonthPicker {...monthpickerProps}>
-                        <MonthPicker.Input {...inputProps} label="Velg måned" size="small" />
-                    </MonthPicker>
-
-                    <form style={{ minWidth: '200px', maxWidth: '300px' }}>
-                        <Search
-                            label="Søk etter person"
-                            hideLabel={false}
-                            variant="simple"
+            <AvstemmingHeader
+                title="Vaktlagets vakter"
+                subtitle="Se hvem som har vakt, og registrer bytte eller bistand."
+                badge={group ? { label: group.name, color: 'neutral' } : undefined}
+                summary={[
+                    {
+                        label: `Vakter i ${month.format('MMMM')}`,
+                        value: vakter.length.toLocaleString('no-NO'),
+                        icon: <PersonGroupIcon />,
+                        color: 'info',
+                        title: 'Vis alle vakter',
+                        onClick: () => setFilter('alle'),
+                    },
+                    {
+                        label: 'Med bytter',
+                        value: withBytter.toLocaleString('no-NO'),
+                        icon: <RecycleIcon />,
+                        color: withBytter > 0 ? 'warning' : 'neutral',
+                        title: 'Vis bare vakter med bytter',
+                        active: filter === 'bytter',
+                        onClick: () => toggleFilter('bytter'),
+                    },
+                    {
+                        label: 'Med bistand',
+                        value: withBistand.toLocaleString('no-NO'),
+                        icon: <FirstAidKitIcon />,
+                        color: withBistand > 0 ? 'info' : 'neutral',
+                        title: 'Vis bare vakter med bistand',
+                        active: filter === 'bistand',
+                        onClick: () => toggleFilter('bistand'),
+                    },
+                    {
+                        label: 'Byttet bort',
+                        value: formatHours(byttetBort),
+                        icon: <ArrowsSquarepathIcon />,
+                        color: 'meta-purple',
+                        title: 'Timer av opprinnelige vakter som er byttet til andre denne måneden',
+                    },
+                ]}
+                actions={
+                    <ActionMenu>
+                        <ActionMenu.Trigger>
+                            <Button size="small" variant="secondary" icon={<ChevronDownIcon aria-hidden />} iconPosition="right">
+                                <HStack as="span" gap="space-6" align="center" wrap={false}>
+                                    <CalendarIcon aria-hidden />
+                                    Kalender
+                                </HStack>
+                            </Button>
+                        </ActionMenu.Trigger>
+                        <ActionMenu.Content>
+                            <ActionMenu.Group label="Last ned som .ics">
+                                <ActionMenu.Item
+                                    icon={<DownloadIcon aria-hidden />}
+                                    disabled={!activeVaktlag}
+                                    onSelect={() => download(`/api/group_calendar?group_id=${activeVaktlag}`, 'vaktlag.ics')}
+                                >
+                                    Hele {group?.name ?? 'vaktlaget'}
+                                </ActionMenu.Item>
+                                <ActionMenu.Item icon={<DownloadIcon aria-hidden />} onSelect={() => download('/api/my_calendar', 'mine-vakter.ics')}>
+                                    Bare mine vakter
+                                </ActionMenu.Item>
+                            </ActionMenu.Group>
+                        </ActionMenu.Content>
+                    </ActionMenu>
+                }
+                footer={<OnDutyNow schedules={nowSchedules} phone={phone} colorFor={colorFor} myId={myId} loading={!nowData} now={now} />}
+                controls={
+                    <>
+                        <Select
+                            label="Vaktlag"
+                            hideLabel
                             size="small"
-                            onChange={(text) => setSearchFilter(text)}
-                            onClick={(e) => false}
-                        />
-                    </form>
-                </div>
-
-                <div style={{ marginBottom: '3vh' }}>
-                    {selectedMonth && (
-                        <ScheduleTimeline
-                            schedules={scheduleData.filter(
-                                (schedule: Schedules) =>
-                                    schedule.start_timestamp !== null &&
-                                    schedule.user.name.toLowerCase().includes(searchFilter.toLowerCase()) &&
-                                    new Date(schedule.start_timestamp * 1000).getMonth() === selectedMonth.getMonth() &&
-                                    new Date(schedule.start_timestamp * 1000).getFullYear() === selectedMonth.getFullYear() &&
-                                    selectedVaktlag == schedule.group_id
+                            value={activeVaktlag}
+                            onChange={(e) => {
+                                setChosenVaktlag(e.target.value)
+                                setFilter('alle')
+                            }}
+                            style={{ minWidth: 200 }}
+                        >
+                            {groups.map((g) => (
+                                <option key={g.id} value={g.id}>
+                                    {g.name}
+                                </option>
+                            ))}
+                        </Select>
+                        <HStack gap="space-4" align="center" wrap={false}>
+                            <Button
+                                size="small"
+                                variant="tertiary"
+                                data-color="neutral"
+                                icon={<ChevronLeftIcon title="Forrige måned" />}
+                                onClick={() => setSelected(month.clone().subtract(1, 'month').toDate())}
+                            />
+                            <MonthPicker {...monthpickerProps}>
+                                <MonthPicker.Input {...inputProps} label="Måned" hideLabel size="small" />
+                            </MonthPicker>
+                            <Button
+                                size="small"
+                                variant="tertiary"
+                                data-color="neutral"
+                                icon={<ChevronRightIcon title="Neste måned" />}
+                                onClick={() => setSelected(month.clone().add(1, 'month').toDate())}
+                            />
+                            {!isCurrentMonth && (
+                                <Button size="small" variant="tertiary" onClick={() => setSelected(thisMonth.toDate())}>
+                                    Denne måneden
+                                </Button>
                             )}
-                        />
-                    )}
-                </div>
+                        </HStack>
+                        <div style={{ width: 240, maxWidth: '100%' }}>
+                            <Search
+                                label="Søk etter person"
+                                placeholder="Søk etter person"
+                                size="small"
+                                variant="simple"
+                                value={search}
+                                onChange={setSearch}
+                            />
+                        </div>
+                    </>
+                }
+                controlsEnd={
+                    <Switch size="small" checked={onlyMine} onChange={(e) => setOnlyMine(e.target.checked)}>
+                        Bare mine vakter
+                    </Switch>
+                }
+            />
 
-                <Table
-                    style={{
-                        minWidth: '1150px',
-                        maxWidth: '1200px',
-                        backgroundColor: isDarkMode ? '#1a1a1a' : 'white',
-                        marginBottom: '3vh',
-                    }}
+            {message && (
+                <Alert
+                    variant={message.variant}
+                    size="small"
+                    closeButton
+                    onClose={() => setMessage(null)}
+                    style={{ marginBottom: 'var(--ax-space-16)' }}
                 >
-                    <Table.Header>
-                        <Table.Row>
-                            <Table.HeaderCell scope="col">Navn</Table.HeaderCell>
-                            <Table.HeaderCell scope="col">Periode</Table.HeaderCell>
-                            <Table.HeaderCell scope="col">Vaktbistand</Table.HeaderCell>
-                            <Table.HeaderCell scope="col">Vaktbytter</Table.HeaderCell>
-                        </Table.Row>
-                    </Table.Header>
-                    <Table.Body>
-                        {scheduleData
-                            .filter(
-                                (schedule: Schedules) =>
-                                    schedule.start_timestamp !== null &&
-                                    schedule.type === 'ordinær vakt' &&
-                                    schedule.user.name.toLowerCase().includes(searchFilter.toLowerCase()) &&
-                                    new Date(schedule.start_timestamp * 1000).getMonth() === selectedMonth!.getMonth() &&
-                                    new Date(schedule.start_timestamp * 1000).getFullYear() === selectedMonth!.getFullYear() &&
-                                    selectedVaktlag == schedule.group_id
-                            )
-                            .map((schedule: Schedules, i) => {
-                                //approve_level = 0;
-                                return (
-                                    <Table.Row key={i}>
-                                        <Table.HeaderCell
-                                            scope="row"
-                                            style={{
-                                                minWidth: '210px',
-                                                maxWidth: '210px',
-                                            }}
-                                        >
-                                            {schedule.user.name}
-                                            <br />
-                                            {schedule.type}
-                                        </Table.HeaderCell>
+                    {message.text}
+                </Alert>
+            )}
 
-                                        <Table.DataCell>
-                                            Uke: {moment(schedule.start_timestamp * 1000).week()}{' '}
-                                            {moment(schedule.start_timestamp * 1000).week() < moment(schedule.end_timestamp * 1000).week()
-                                                ? ' - ' + moment(schedule.end_timestamp * 1000).week()
-                                                : ''}
-                                            <br />
-                                            Fra:{' '}
-                                            {new Date(schedule.start_timestamp * 1000).toLocaleString('no-NB', {
-                                                day: '2-digit',
-                                                month: '2-digit',
-                                                year: 'numeric',
-                                                hour: '2-digit',
-                                                minute: '2-digit',
-                                            })}
-                                            <br />
-                                            Til:{' '}
-                                            {new Date(schedule.end_timestamp * 1000).toLocaleString('no-NB', {
-                                                day: '2-digit',
-                                                month: '2-digit',
-                                                year: 'numeric',
-                                                hour: '2-digit',
-                                                minute: '2-digit',
-                                            })}
-                                            <br />
-                                            <RemainingVaktTime schedule={schedule} />
-                                            {loading ? (
-                                                <div>
-                                                    <Loader />
-                                                </div>
-                                            ) : (
-                                                <Button
-                                                    style={{
-                                                        height: '30px',
-                                                        marginTop: '10px',
-                                                        marginBottom: '5px',
-                                                        minWidth: '170px',
-                                                        maxWidth: '190px',
-                                                    }}
-                                                    onClick={() => {
-                                                        setSchedule(schedule)
-                                                        setIsOpen(true)
-                                                    }}
-                                                    disabled={schedule.approve_level > 0}
-                                                >
-                                                    Legg til endringer
-                                                </Button>
-                                            )}
-                                        </Table.DataCell>
-                                        <Table.DataCell
-                                            style={{
-                                                minWidth: '210px',
-                                                maxWidth: '210px',
-                                            }}
-                                        >
-                                            <div>
-                                                <ScheduleChanges
-                                                    periods={schedule.vakter.filter((vakt) => vakt.type == 'bistand')}
-                                                    setResponse={setResponse}
-                                                    loading={loading}
-                                                    modalView={false}
-                                                ></ScheduleChanges>
-                                                <ScheduleChanges
-                                                    periods={schedule.vakter.filter((vakt) => vakt.type == 'bakvakt')}
-                                                    setResponse={setResponse}
-                                                    loading={loading}
-                                                    modalView={false}
-                                                ></ScheduleChanges>
-                                            </div>
-                                        </Table.DataCell>
-                                        <Table.DataCell
-                                            style={{
-                                                minWidth: '210px',
-                                                maxWidth: '210px',
-                                            }}
-                                        >
-                                            <ScheduleChanges
-                                                periods={schedule.vakter.filter((vakt) => vakt.type == 'bytte')}
-                                                setResponse={setResponse}
-                                                loading={loading}
-                                                modalView={false}
-                                            ></ScheduleChanges>
-                                        </Table.DataCell>
-                                    </Table.Row>
-                                )
-                            })}
-                    </Table.Body>
-                </Table>
-            </div>
-        </>
+            {groupSchedules.length > 0 && (
+                <Box
+                    background="raised"
+                    borderColor="neutral-subtle"
+                    borderWidth="1"
+                    borderRadius="12"
+                    padding="space-16"
+                    style={{ marginBottom: 'var(--ax-space-16)' }}
+                >
+                    <HStack justify="space-between" align="center" gap="space-8">
+                        <Heading size="xsmall" level="2">
+                            Tidslinje for {month.format('MMMM YYYY')}
+                        </Heading>
+                        <Detail style={{ color: 'var(--ax-text-neutral-subtle)' }}>Klikk på en vakt for å gå til den</Detail>
+                    </HStack>
+                    <div style={{ overflowX: 'auto' }}>
+                        <ScheduleTimeline
+                            schedules={groupSchedules.filter((s) => !query || s.user.name.toLowerCase().includes(query))}
+                            onSelect={selectFromTimeline}
+                            now={now}
+                        />
+                    </div>
+                </Box>
+            )}
+
+            <VStack gap="space-12" style={{ marginBottom: 'var(--ax-space-32)' }}>
+                <HStack justify="space-between" align="center">
+                    <Heading size="small" level="2">
+                        Vakter i {month.format('MMMM YYYY')}
+                    </Heading>
+                    {loading && monthData && <Loader size="small" title="Oppdaterer" />}
+                </HStack>
+
+                {loading && !monthData ? (
+                    <Box background="raised" borderColor="neutral-subtle" borderWidth="1" borderRadius="12" padding="space-24">
+                        <HStack gap="space-8" align="center">
+                            <Loader size="small" />
+                            <BodyShort>Henter vakter …</BodyShort>
+                        </HStack>
+                    </Box>
+                ) : displayed.length === 0 ? (
+                    <Box background="raised" borderColor="neutral-subtle" borderWidth="1" borderRadius="12" padding="space-24">
+                        <VStack gap="space-8" align="start">
+                            <BodyShort>
+                                {vakter.length === 0 ? `Ingen vakter i ${month.format('MMMM YYYY')}.` : 'Ingen vakter matcher filtrene.'}
+                            </BodyShort>
+                            {vakter.length > 0 && (
+                                <Button
+                                    size="small"
+                                    variant="tertiary"
+                                    onClick={() => {
+                                        setFilter('alle')
+                                        setOnlyMine(false)
+                                        setSearch('')
+                                    }}
+                                >
+                                    Nullstill filtre
+                                </Button>
+                            )}
+                        </VStack>
+                    </Box>
+                ) : (
+                    displayed.map(({ vakt, bytter, model }) => (
+                        <VaktCard
+                            key={vakt.id}
+                            ref={(el) => {
+                                if (el) cardRefs.current.set(vakt.id, el)
+                                else cardRefs.current.delete(vakt.id)
+                            }}
+                            vakt={vakt}
+                            model={model}
+                            bytter={bytter}
+                            color={colorFor(vakt.user_id)}
+                            isMine={isMe(vakt.user_id)}
+                            myId={myId}
+                            highlighted={highlightId === vakt.id}
+                            onAddChange={() => setEditing(vakt)}
+                            onDeleteChange={deleteChange}
+                            now={now}
+                            colorFor={colorFor}
+                        />
+                    ))
+                )}
+            </VStack>
+        </div>
     )
 }
 
-export default UpdateSchedule
+export default VaktlagetsVakter
