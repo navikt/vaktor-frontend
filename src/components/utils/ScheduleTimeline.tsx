@@ -3,6 +3,7 @@ import { BodyShort, Detail, Popover } from '@navikt/ds-react'
 import { Buildings3Icon, FirstAidKitIcon, RecycleIcon, WaitingRoomIcon } from '@navikt/aksel-icons'
 import { Schedules } from '../../types/types'
 import { findVaktForBytte, formatTimestamp, getBytterForVakt, getEffectiveSegments, isBytte } from '../../utils/bytter'
+import { axisDays, axisWeeks } from '../../utils/timeAxis'
 
 type Kind = 'vakt' | 'bistand' | 'bytte'
 
@@ -129,7 +130,21 @@ const buildTicks = (min: number, max: number) => {
     return ticks
 }
 
-const ScheduleTimeline = ({ schedules }: { schedules: Schedules[] }) => {
+const MAX_DAY_LABELS = 45
+
+const line = (pos: number, color: string, width = 1) =>
+    `linear-gradient(to right, transparent calc(${pos}% - ${width / 2}px), ${color} calc(${pos}% - ${width / 2}px), ${color} calc(${pos}% + ${width / 2}px), transparent calc(${pos}% + ${width / 2}px))`
+const band = (from: number, to: number, color: string) =>
+    `linear-gradient(to right, transparent ${from}%, ${color} ${from}%, ${color} ${to}%, transparent ${to}%)`
+
+type TimelineProps = {
+    schedules: Schedules[]
+    onSelect?: (schedule: Schedules) => void
+    /** Viser «nå»-linje når tidspunktet er innenfor tidslinja. */
+    now?: number
+}
+
+const ScheduleTimeline = ({ schedules, onSelect, now }: TimelineProps) => {
     const rows = useMemo(() => buildRows(schedules), [schedules])
     const [active, setActive] = useState<{ period: Period; anchor: HTMLElement } | null>(null)
 
@@ -141,29 +156,119 @@ const ScheduleTimeline = ({ schedules }: { schedules: Schedules[] }) => {
     const span = Math.max(max - min, 1)
     const pct = (ts: number) => ((ts - min) / span) * 100
     const ticks = buildTicks(min, max)
+    const days = axisDays(min, max)
+    const weeks = axisWeeks(min, max)
+    const showDays = days.length <= MAX_DAY_LABELS
+    const nowPct = now !== undefined && now > min && now < max ? pct(now) : null
+    const gridImage = [
+        ...(showDays ? days.slice(1).map((d) => line(pct(d.start), 'var(--ax-border-neutral-subtleA)')) : []),
+        ...weeks.slice(1).map((w) => line(pct(w.start), 'var(--ax-border-neutral-subtle)')),
+        ...(showDays ? [] : ticks.map((t) => line(pct(t), 'var(--ax-border-neutral-subtle)'))),
+        ...days.filter((d) => d.weekend).map((d) => band(pct(d.start), pct(d.end), 'color-mix(in srgb, var(--ax-border-neutral) 22%, transparent)')),
+    ].join(', ')
+    const centered = (a: number, b: number) => ({
+        position: 'absolute' as const,
+        left: `${pct(a)}%`,
+        width: `${pct(b) - pct(a)}%`,
+        textAlign: 'center' as const,
+    })
 
     return (
-        <div className="min-w-[800px]" style={{ marginTop: 'var(--ax-space-8)' }}>
+        <div className="min-w-[800px]" style={{ marginTop: 'var(--ax-space-8)', position: 'relative' }}>
             <div style={{ display: 'flex' }} aria-hidden>
                 <div style={{ width: LABEL_WIDTH, flexShrink: 0 }} />
-                <div style={{ position: 'relative', flex: 1, height: 24 }}>
-                    {ticks.map((t) => (
-                        <Detail
-                            as="span"
-                            key={t}
-                            style={{
-                                position: 'absolute',
-                                left: `${pct(t)}%`,
-                                transform: pct(t) < 3 ? 'none' : pct(t) > 97 ? 'translateX(-100%)' : 'translateX(-50%)',
-                                color: 'var(--ax-text-neutral-subtle)',
-                                whiteSpace: 'nowrap',
-                            }}
-                        >
-                            {new Date(t * 1000).toLocaleDateString('no-NB', { day: '2-digit', month: '2-digit' })}
-                        </Detail>
-                    ))}
+                <div style={{ position: 'relative', flex: 1, height: showDays ? 40 : 24 }}>
+                    {showDays ? (
+                        <>
+                            {weeks.map((w) => (
+                                <Detail
+                                    as="span"
+                                    key={w.start}
+                                    weight="semibold"
+                                    style={{
+                                        ...centered(w.start, w.end),
+                                        top: 0,
+                                        color: 'var(--ax-text-neutral-subtle)',
+                                        whiteSpace: 'nowrap',
+                                        overflow: 'hidden',
+                                        borderLeft: '1px solid var(--ax-border-neutral-subtle)',
+                                    }}
+                                >
+                                    {pct(w.end) - pct(w.start) > 6 ? `Uke ${w.week}` : ''}
+                                </Detail>
+                            ))}
+                            {days.map((d) => {
+                                const isToday = now !== undefined && now >= d.start && now < d.end
+                                return (
+                                    <Detail
+                                        as="span"
+                                        key={d.start}
+                                        title={isToday ? `I dag, ${d.date.format('dddd D. MMMM')}` : d.date.format('dddd D. MMMM')}
+                                        style={{
+                                            ...centered(d.start, d.end),
+                                            top: 20,
+                                            color: d.weekend ? 'var(--ax-text-neutral-subtle)' : 'var(--ax-text-neutral)',
+                                            fontWeight: d.date.isoWeekday() === 1 ? 600 : undefined,
+                                            whiteSpace: 'nowrap',
+                                            overflow: 'hidden',
+                                        }}
+                                    >
+                                        {isToday ? (
+                                            <span
+                                                style={{
+                                                    padding: '0 var(--ax-space-4)',
+                                                    borderRadius: 'var(--ax-radius-4)',
+                                                    background: 'var(--ax-bg-danger-strong)',
+                                                    color: 'var(--ax-text-danger-contrast)',
+                                                    fontWeight: 600,
+                                                }}
+                                            >
+                                                {d.date.format('D')}
+                                            </span>
+                                        ) : d.end - d.start >= DAY / 2 ? (
+                                            d.date.format('D')
+                                        ) : (
+                                            ''
+                                        )}
+                                    </Detail>
+                                )
+                            })}
+                        </>
+                    ) : (
+                        ticks.map((t) => (
+                            <Detail
+                                as="span"
+                                key={t}
+                                style={{
+                                    position: 'absolute',
+                                    left: `${pct(t)}%`,
+                                    transform: pct(t) < 3 ? 'none' : pct(t) > 97 ? 'translateX(-100%)' : 'translateX(-50%)',
+                                    color: 'var(--ax-text-neutral-subtle)',
+                                    whiteSpace: 'nowrap',
+                                }}
+                            >
+                                {new Date(t * 1000).toLocaleDateString('no-NB', { day: '2-digit', month: '2-digit' })}
+                            </Detail>
+                        ))
+                    )}
                 </div>
             </div>
+            {nowPct !== null && (
+                <div
+                    aria-hidden
+                    style={{
+                        position: 'absolute',
+                        top: showDays ? 40 : 24,
+                        bottom: 0,
+                        left: `calc(${LABEL_WIDTH}px + (100% - ${LABEL_WIDTH}px) * ${nowPct / 100})`,
+                        width: 2,
+                        marginLeft: -1,
+                        background: 'var(--ax-bg-danger-strong)',
+                        zIndex: 2,
+                        pointerEvents: 'none',
+                    }}
+                />
+            )}
 
             {rows.map((row) => (
                 <div key={row.label} style={{ display: 'flex', alignItems: 'center', marginTop: 'var(--ax-space-8)' }}>
@@ -186,12 +291,7 @@ const ScheduleTimeline = ({ schedules }: { schedules: Schedules[] }) => {
                             listStyle: 'none',
                             backgroundColor: 'var(--ax-bg-neutral-soft)',
                             borderRadius: 'var(--ax-radius-4)',
-                            backgroundImage: ticks
-                                .map(
-                                    (t) =>
-                                        `linear-gradient(to right, transparent calc(${pct(t)}% - 0.5px), var(--ax-border-neutral-subtle) calc(${pct(t)}% - 0.5px), var(--ax-border-neutral-subtle) calc(${pct(t)}% + 0.5px), transparent calc(${pct(t)}% + 0.5px))`
-                                )
-                                .join(', '),
+                            backgroundImage: gridImage || undefined,
                         }}
                     >
                         {row.periods.map((p) => {
@@ -203,9 +303,11 @@ const ScheduleTimeline = ({ schedules }: { schedules: Schedules[] }) => {
                                     <button
                                         type="button"
                                         aria-label={label}
-                                        aria-expanded={isActive}
+                                        aria-expanded={onSelect ? undefined : isActive}
                                         title={label}
-                                        onClick={(e) => setActive(isActive ? null : { period: p, anchor: e.currentTarget })}
+                                        onClick={(e) =>
+                                            onSelect ? onSelect(p.schedule) : setActive(isActive ? null : { period: p, anchor: e.currentTarget })
+                                        }
                                         style={{
                                             position: 'absolute',
                                             top: p.lane * (ROW_HEIGHT + LANE_GAP),
