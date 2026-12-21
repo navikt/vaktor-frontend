@@ -552,6 +552,7 @@ const DineVakter = () => {
                 loading={loading}
                 showCost
                 costLabel="Godtgjørelse"
+                hideActionColumn
                 emptyState={
                     quickFilter?.kind === 'ready' ? (
                         <VStack gap="space-8" align="center" style={{ padding: 'var(--ax-space-24) 0', textAlign: 'center' }}>
