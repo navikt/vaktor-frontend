@@ -12,6 +12,7 @@ import {
     UNSAFE_Combobox,
     TextField,
     ToggleGroup,
+    Tag,
 } from '@navikt/ds-react'
 import { useRouter } from 'next/router'
 import moment from 'moment'
@@ -28,7 +29,16 @@ import ErrorModal from './utils/ErrorModal'
 import AuditModal from './AuditModal'
 import { hasAnyRole } from '../utils/roles'
 import { clusterDoubleShifts } from '../utils/doubleShiftClustering'
-import { ArrowsCirclepathIcon, BellIcon, CalendarIcon, EyeIcon, FileExportIcon, PlusMinusSlashIcon, SackKronerIcon } from '@navikt/aksel-icons'
+import {
+    ArrowCirclepathIcon,
+    ArrowsCirclepathIcon,
+    BellIcon,
+    CalendarIcon,
+    EyeIcon,
+    FileExportIcon,
+    PlusMinusSlashIcon,
+    SackKronerIcon,
+} from '@navikt/aksel-icons'
 import { usePr28File } from './utils/usePr28File'
 import AvstemmingHeader, { formatKr } from './utils/AvstemmingHeader'
 
@@ -46,6 +56,30 @@ const STATUS_OPTIONS = [
 ]
 
 type Scope = 'maned' | 'ikke_utbetalt'
+type SortBy = 'dato' | 'koststed' | 'gruppe'
+type SluttetFilter = 'alle' | 'sluttet' | 'ikke'
+type Query = Record<string, string | string[] | undefined>
+
+const PENDING_LEVEL = 6
+const POLL_INTERVAL_MS = 15_000
+const POLL_WINDOW_MS = 5 * 60_000
+
+const queryValues = (q: Query, key: string): string[] => ([] as string[]).concat(q[key] ?? [])
+const queryString = (q: Query, key: string): string => queryValues(q, key)[0] ?? ''
+
+const serializeQuery = (q: Query) => {
+    const params = new URLSearchParams()
+    Object.keys(q)
+        .sort()
+        .forEach((k) => queryValues(q, k).forEach((v) => params.append(k, v)))
+    return params.toString()
+}
+
+const toMonthParam = (d: Date) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`
+const fromMonthParam = (s: string): Date | undefined => {
+    const m = s.match(/^(\d{4})-(\d{2})$/)
+    return m ? new Date(Number(m[1]), Number(m[2]) - 1, 1) : undefined
+}
 
 // Diffen som havner i diff-fila: kun status-7-vakter med ≥2 kostberegninger (siste − nest siste etter order_id).
 const getFileDiff = (schedule: Schedules): number | null => {
@@ -96,35 +130,37 @@ const AvstemmingOkonomi = () => {
 
     const [openState, setOpenState] = useState<boolean>(false)
 
-    const [searchFilter, setSearchFilter] = useState('')
+    const [searchText, setSearchText] = useState('')
+    const searchFilter = searchText.toLowerCase()
     const [searchFilterGroup, setSearchFilterGroup] = useState('')
     const [searchFilterActions, setSearchFilterActions] = useState<string[]>([])
 
     const [FilterOnDoubleSchedules, setFilterOnDoubleSchedules] = useState(false)
     const [FilterExternal, setFilterExternal] = useState(false)
-    const [sortBy, setSortBy] = useState<'dato' | 'koststed' | 'gruppe'>('gruppe')
+    const [sortBy, setSortBy] = useState<SortBy>('gruppe')
     const [searchFilterKoststed, setSearchFilterKoststed] = useState('')
     const [minDiffFilter, setMinDiffFilter] = useState<number | ''>('')
     const lastQueryRef = useRef('')
 
     const router = useRouter()
-    const [selectedYear, setSelectedYear] = useState<number>(new Date().getFullYear())
-    const yearOptions = Array.from({ length: new Date().getFullYear() - 2022 + 1 }, (_, i) => 2022 + i).reverse()
+    const currentYear = new Date().getFullYear()
+    const [selectedYear, setSelectedYear] = useState<number>(currentYear)
+    const yearOptions = Array.from({ length: currentYear - 2022 + 1 }, (_, i) => 2022 + i).reverse()
     const [FilterExcludeCurrentMonth, setFilterExcludeCurrentMonth] = useState(false)
     const [FilterNegativeDiff, setFilterNegativeDiff] = useState(false)
-    const [sluttetFilter, setSluttetFilter] = useState<'alle' | 'sluttet' | 'ikke'>('alle')
+    const [sluttetFilter, setSluttetFilter] = useState<SluttetFilter>('alle')
     const [limit500, setLimit500] = useState(false)
+
+    const [hydrated, setHydrated] = useState(false)
+    const [refreshKey, setRefreshKey] = useState(0)
+    const [refreshing, setRefreshing] = useState(false)
+    const [lastUpdated, setLastUpdated] = useState<Date | null>(null)
+    const [pollUntil, setPollUntil] = useState<number | null>(null)
+    const refresh = () => setRefreshKey((k) => k + 1)
 
     const canSeeUnpaid = hasAnyRole(user, ['okonomi', 'admin'])
     const scope: Scope = canSeeUnpaid && router.query.visning === 'ikke-utbetalt' ? 'ikke_utbetalt' : 'maned'
     const canRemind = isAdmin || scope === 'ikke_utbetalt'
-
-    const setScope = (next: Scope) => {
-        setIdSearchResults(null)
-        router.replace({ pathname: router.pathname, query: next === 'ikke_utbetalt' ? { visning: 'ikke-utbetalt' } : {} }, undefined, {
-            shallow: true,
-        })
-    }
 
     const [idSearchResults, setIdSearchResults] = useState<Schedules[] | null>(null)
     const [idSearchLoading, setIdSearchLoading] = useState(false)
@@ -394,10 +430,11 @@ const AvstemmingOkonomi = () => {
     }
 
     const today = new Date()
+    const defaultMonth = today.getDate() <= 10 ? today : new Date(today.getFullYear(), today.getMonth() - 1, today.getDate())
     const { monthpickerProps, inputProps, selectedMonth, setSelected } = useMonthpicker({
         fromDate: new Date('Oct 01 2022'),
         toDate: new Date(today.getFullYear() + 2, today.getMonth(), today.getDate()),
-        defaultSelected: today.getDate() <= 10 ? today : new Date(today.getFullYear(), today.getMonth() - 1, today.getDate()),
+        defaultSelected: defaultMonth,
     })
 
     function getMonthTimestamps(currentMonth: Date) {
@@ -439,6 +476,7 @@ const AvstemmingOkonomi = () => {
                 const data = await r.json()
                 setResponse(data)
                 setReberegningError(null)
+                setPollUntil(Date.now() + POLL_WINDOW_MS)
                 return true
             }
         } catch {
@@ -488,21 +526,120 @@ const AvstemmingOkonomi = () => {
         }
     }
 
+    const buildQuery = (forScope: Scope): Query => {
+        const q: Query = {}
+        const set = (key: string, value: string | string[] | number | boolean, isDefault: boolean) => {
+            if (!isDefault) q[key] = value === true ? '1' : Array.isArray(value) ? value : String(value)
+        }
+        set('visning', 'ikke-utbetalt', forScope !== 'ikke_utbetalt')
+        if (forScope === 'maned' && selectedMonth) {
+            set('maned', toMonthParam(selectedMonth), toMonthParam(selectedMonth) === toMonthParam(defaultMonth))
+        }
+        if (forScope === 'ikke_utbetalt') set('ar', selectedYear, selectedYear === currentYear)
+        set('sok', searchText.trim(), searchText.trim() === '')
+        set('gruppe', searchFilterGroup, searchFilterGroup === '')
+        set('koststed', searchFilterKoststed, searchFilterKoststed === '')
+        set('fil', selectedFilename, selectedFilename === '')
+        const statusValues = STATUS_OPTIONS.filter((s) => searchFilterActions.includes(s.label)).map((s) => String(s.value))
+        set('status', statusValues, statusValues.length === 0)
+        set('dobbelt', true, !FilterOnDoubleSchedules)
+        set('skjul_eksterne', true, !FilterExternal)
+        set('sortering', sortBy, sortBy === 'gruppe')
+        set('min_diff', minDiffFilter, minDiffFilter === '')
+        set('uten_innevaerende', true, !FilterExcludeCurrentMonth)
+        set('negativ_diff', true, !FilterNegativeDiff)
+        set('sluttet', sluttetFilter, sluttetFilter === 'alle')
+        set('maks500', true, !limit500)
+        return q
+    }
+
+    const replaceQuery = (q: Query) => {
+        if (serializeQuery(q) === serializeQuery(router.query)) return
+        router.replace({ pathname: router.pathname, query: q }, undefined, { shallow: true, scroll: false })
+    }
+
+    const setScope = (next: Scope) => {
+        setIdSearchResults(null)
+        replaceQuery(buildQuery(next))
+    }
+
     useEffect(() => {
+        if (!router.isReady || hydrated) return
+        const q = router.query
+        const str = (k: string) => queryString(q, k)
+        const flag = (k: string) => str(k) === '1'
+
+        const month = fromMonthParam(str('maned'))
+        if (month) setSelected(month)
+        const year = Number(str('ar'))
+        if (yearOptions.includes(year)) setSelectedYear(year)
+        const sok = str('sok')
+        setSearchText(sok)
+        setSearchFilterGroup(str('gruppe'))
+        setSearchFilterKoststed(str('koststed'))
+        setSelectedFilename(str('fil'))
+        const statusValues = queryValues(q, 'status')
+        setSearchFilterActions(STATUS_OPTIONS.filter((s) => statusValues.includes(String(s.value))).map((s) => s.label))
+        setFilterOnDoubleSchedules(flag('dobbelt'))
+        setFilterExternal(flag('skjul_eksterne'))
+        const sort = str('sortering')
+        if (sort === 'dato' || sort === 'koststed') setSortBy(sort)
+        const minDiff = str('min_diff')
+        if (minDiff !== '' && !Number.isNaN(Number(minDiff))) setMinDiffFilter(Number(minDiff))
+        setFilterExcludeCurrentMonth(flag('uten_innevaerende'))
+        setFilterNegativeDiff(flag('negativ_diff'))
+        const sluttet = str('sluttet')
+        if (sluttet === 'sluttet' || sluttet === 'ikke') setSluttetFilter(sluttet)
+        setLimit500(flag('maks500'))
+        setHydrated(true)
+        if (sok.split(/[\s,]+/).some((t) => UUID_REGEX.test(t))) searchByIds(sok)
+    }, [router.isReady])
+
+    useEffect(() => {
+        if (!hydrated) return
+        const t = setTimeout(() => replaceQuery(buildQuery(scope)), 300)
+        return () => clearTimeout(t)
+    }, [
+        hydrated,
+        scope,
+        selectedMonth,
+        selectedYear,
+        searchText,
+        searchFilterGroup,
+        searchFilterKoststed,
+        selectedFilename,
+        searchFilterActions,
+        FilterOnDoubleSchedules,
+        FilterExternal,
+        sortBy,
+        minDiffFilter,
+        FilterExcludeCurrentMonth,
+        FilterNegativeDiff,
+        sluttetFilter,
+        limit500,
+    ])
+
+    useEffect(() => {
+        if (!hydrated) return
         let cancelled = false
-        setLoading(true)
         const queryKey = `${scope}-${scope === 'ikke_utbetalt' ? selectedYear : startTimestamp}`
         if (lastQueryRef.current !== queryKey) {
             lastQueryRef.current = queryKey
             setItemData([])
             setDistinctFilenames([])
+            setLoading(true)
+        } else {
+            setRefreshing(true)
         }
         const path =
             scope === 'ikke_utbetalt'
                 ? `/api/unfinished_schedules?year=${selectedYear}`
                 : `/api/all_schedules_with_limit?start_timestamp=${startTimestamp}&end_timestamp=${endTimestamp}`
         fetch(path)
-            .then(async (scheduleRes) => scheduleRes.json())
+            .then(async (scheduleRes) => {
+                if (!scheduleRes.ok) throw new Error(`HTTP ${scheduleRes.status}`)
+                return scheduleRes.json()
+            })
             .then((data: Schedules[]) => {
                 if (cancelled) return
                 const schedules = (scope === 'ikke_utbetalt' ? data.filter((s) => s.user.ekstern === false) : data).sort(
@@ -516,15 +653,42 @@ const AvstemmingOkonomi = () => {
                 )
                 const byDate = (name: string) => new Date(name.split('-').reverse().join('-')).getTime()
                 setDistinctFilenames(filenames.sort((a, b) => byDate(a) - byDate(b)))
-                setLoading(false)
+                setLastUpdated(new Date())
             })
-            .catch(() => {
-                if (!cancelled) setLoading(false)
+            .catch(() => {})
+            .finally(() => {
+                if (cancelled) return
+                setLoading(false)
+                setRefreshing(false)
             })
         return () => {
             cancelled = true
         }
-    }, [response, selectedMonth, scope, selectedYear])
+    }, [hydrated, response, selectedMonth, scope, selectedYear, refreshKey])
+
+    const pendingCount = itemData.filter((s) => s.approve_level === PENDING_LEVEL).length
+    const isPolling = pendingCount > 0 && pollUntil !== null && Date.now() < pollUntil
+
+    useEffect(() => {
+        if (pendingCount === 0) setPollUntil(null)
+        else setPollUntil((p) => p ?? Date.now() + POLL_WINDOW_MS)
+    }, [pendingCount])
+
+    useEffect(() => {
+        if (!isPolling || refreshing || loading) return
+        const t = setTimeout(() => {
+            if (!document.hidden) refresh()
+        }, POLL_INTERVAL_MS)
+        return () => clearTimeout(t)
+    }, [isPolling, refreshing, loading, lastUpdated])
+
+    useEffect(() => {
+        const onVisible = () => {
+            if (document.visibilityState === 'visible' && lastUpdated && Date.now() - lastUpdated.getTime() > POLL_INTERVAL_MS) refresh()
+        }
+        document.addEventListener('visibilitychange', onVisible)
+        return () => document.removeEventListener('visibilitychange', onVisible)
+    }, [lastUpdated])
 
     if (itemData === undefined) return <></>
     if (selectedMonth === undefined) setSelected(new Date())
@@ -731,6 +895,29 @@ const AvstemmingOkonomi = () => {
             <AvstemmingHeader
                 title="Avstemming"
                 badge={scope === 'ikke_utbetalt' ? { label: 'Ikke utbetalt', color: 'warning' } : { label: 'ØT', color: 'info' }}
+                titleExtra={
+                    pendingCount > 0 && (
+                        <Tag
+                            size="small"
+                            variant="moderate"
+                            data-color="warning"
+                            title={
+                                isPolling
+                                    ? 'Siden oppdateres automatisk til svaret fra lønn er kommet.'
+                                    : 'Automatisk oppdatering er stoppet. Hent nye data manuelt.'
+                            }
+                        >
+                            Venter på svar fra lønn ({pendingCount}){isPolling ? ' · oppdaterer automatisk' : ''}
+                        </Tag>
+                    )
+                }
+                subtitle={
+                    lastUpdated && (
+                        <span aria-live="polite">
+                            Sist oppdatert kl. {lastUpdated.toLocaleTimeString('no-NO', { hour: '2-digit', minute: '2-digit', second: '2-digit' })}
+                        </span>
+                    )
+                }
                 summary={[
                     {
                         label: 'Antall vakter',
@@ -753,6 +940,20 @@ const AvstemmingOkonomi = () => {
                 ]}
                 actions={
                     <>
+                        <Button
+                            size="small"
+                            variant="tertiary"
+                            data-color="neutral"
+                            icon={<ArrowCirclepathIcon aria-hidden />}
+                            loading={refreshing}
+                            disabled={loading}
+                            onClick={() => {
+                                if (pendingCount > 0) setPollUntil(Date.now() + POLL_WINDOW_MS)
+                                refresh()
+                            }}
+                        >
+                            Hent nye data
+                        </Button>
                         {canRemind && (
                             <Button
                                 size="small"
@@ -841,8 +1042,9 @@ const AvstemmingOkonomi = () => {
                                 placeholder="Søk etter navn eller vakt-ID"
                                 size="small"
                                 variant="simple"
+                                value={searchText}
                                 onChange={(text) => {
-                                    setSearchFilter(text.toLowerCase())
+                                    setSearchText(text)
                                     if (!text.trim()) {
                                         setIdSearchResults(null)
                                         setIdSearchError(null)
@@ -859,13 +1061,7 @@ const AvstemmingOkonomi = () => {
                     </>
                 }
                 controlsEnd={
-                    <Select
-                        label="Sortering"
-                        hideLabel
-                        size="small"
-                        value={sortBy}
-                        onChange={(e) => setSortBy(e.target.value as 'dato' | 'koststed' | 'gruppe')}
-                    >
+                    <Select label="Sortering" hideLabel size="small" value={sortBy} onChange={(e) => setSortBy(e.target.value as SortBy)}>
                         <option value="gruppe">Grupper etter vaktlag</option>
                         <option value="koststed">Grupper etter koststed</option>
                         <option value="dato">Ingen gruppering (dato)</option>
@@ -916,7 +1112,7 @@ const AvstemmingOkonomi = () => {
                                 label="Sluttet"
                                 size="small"
                                 value={sluttetFilter}
-                                onChange={(e) => setSluttetFilter(e.target.value as 'alle' | 'sluttet' | 'ikke')}
+                                onChange={(e) => setSluttetFilter(e.target.value as SluttetFilter)}
                             >
                                 <option value="alle">Alle</option>
                                 <option value="sluttet">Har sluttet</option>
