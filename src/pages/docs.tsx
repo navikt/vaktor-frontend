@@ -836,6 +836,11 @@ const DocsPage: NextPage = () => {
                         Under <strong>Ledergodkjenning</strong> kan du se hvilke vakter som er godkjent, under beregning, eller venter på
                         BDM-godkjenning.
                     </BodyLong>
+                    <BodyLong spacing>
+                        Kopier lenken fra Avstemming for å åpne den samme perioden med de samme filtrene senere. Velg <strong>Hent nye data</strong>{' '}
+                        for å oppdatere vaktlisten eller treffene fra et vakt-ID-søk. Listen oppdateres automatisk en stund hvis vakter venter på svar
+                        fra lønn.
+                    </BodyLong>
 
                     <Heading size="medium" level="3" spacing>
                         Statusbetydninger
