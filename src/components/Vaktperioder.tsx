@@ -20,6 +20,7 @@ import {
     VStack,
 } from '@navikt/ds-react'
 import { ArrowUndoIcon, CalendarIcon, ClockDashedIcon, PersonGroupIcon, PlusIcon } from '@navikt/aksel-icons'
+import { DateTime } from 'luxon'
 import moment from 'moment'
 import { useEffect, useState, Dispatch, ReactNode } from 'react'
 import { useAuth } from '../context/AuthContext'
@@ -379,7 +380,16 @@ const Vaktperioder = () => {
                 setRecentVakter(recent)
                 setRecentFor(activeVaktlag)
                 setIsMidlertidlig(user.groups.find((group) => group.id === activeVaktlag)?.type === 'Midlertidlig')
-                setLastVakt(lastVaktJson && lastVaktJson.end_timestamp ? lastVaktJson : undefined)
+                const latest: Schedules | undefined = lastVaktJson?.end_timestamp ? lastVaktJson : undefined
+                setLastVakt(latest)
+                const lastRegular = latest?.type === 'ordinær vakt' ? latest : recent[recent.length - 1]
+                const lastRollover = lastRegular && DateTime.fromSeconds(lastRegular.end_timestamp, { zone: 'Europe/Oslo' })
+                const day = lastRollover ? lastRollover.weekday - 1 : 2
+                const hour = lastRollover ? lastRollover.hour : 12
+                const supportedRollover =
+                    lastRollover && lastRollover.minute === 0 && lastRollover.second === 0 && [0, 2].includes(day) && [0, 7, 8, 12].includes(hour)
+                setRolloverDay(supportedRollover ? day : 2)
+                setRolloverTime(supportedRollover ? hour : 12)
                 setLoading(false)
             })
             .catch((error) => {
@@ -664,7 +674,7 @@ const Vaktperioder = () => {
                     endTimestamp={endTimestamp}
                     rolloverDay={rolloverDay}
                     rolloverTime={rolloverTime}
-                    disabled={response.length !== 0 || endTimestamp == 0}
+                    disabled={response.length !== 0 || endTimestamp == 0 || recentFor !== activeVaktlag}
                     colorFor={colorFor}
                     onConfirm={() => {
                         createSchedule(
